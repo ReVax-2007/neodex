@@ -20,9 +20,10 @@
   import TasksView from "./lib/TasksView.svelte";
   import TaskPanel from "./lib/TaskPanel.svelte";
   import AboutPanel from "./lib/AboutPanel.svelte";
+  import CommandsPanel from "./lib/CommandsPanel.svelte";
   import { THEMES, THEME_GROUPS } from "./lib/themes";
   import logo from "../src-tauri/icons/logo-source.jpg";
-  import { TASKS_TAB, TERMINAL_TAB, drag, insertPaths, requestClose, session, setTheme, tabs, ui } from "./lib/state.svelte";
+  import { TASKS_TAB, TERMINAL_TAB, drag, insertPaths, requestClose, session, setTheme, tabs, toggleTerminalOnly, ui } from "./lib/state.svelte";
   import { isOverdue, taskStore, watchTasks } from "./lib/tasks.svelte";
   import {
     setConfigFont, closeCurrent, closeTab, cyclePane, focusedPane, newTab, restore, save, saveScrollback, selectTab, snapshot, split, tabNotes, tabState,
@@ -106,6 +107,7 @@
       case "font-bigger": zoomFont(1); break;
       case "font-smaller": zoomFont(-1); break;
       case "font-reset": zoomFont(0); break;
+      case "terminal-only": toggleTerminalOnly(); break;
     }
   }
 
@@ -120,6 +122,7 @@
     if (k === "=" || k === "+") return "font-bigger";
     if (k === "-" && !e.shiftKey) return "font-smaller";
     if (k === "0" && !e.shiftKey) return "font-reset";
+    if (k === "b" && !e.shiftKey) return "terminal-only";
     return null;
   }
 
@@ -168,6 +171,8 @@
       {#if settings.notice}<button onclick={() => (settings.notice = "")} aria-label="Dismiss">×</button>{/if}
     </span>
   {/if}
+  <button class="mode" class:on={ui.terminalOnly} aria-pressed={ui.terminalOnly} onclick={toggleTerminalOnly}
+    title="{ui.terminalOnly ? 'Show' : 'Hide'} the panels (⌘B)">{ui.terminalOnly ? "SHOW PANELS" : "TERMINAL ONLY"}</button>
   <label class="theme">
     THEME
     <select value={ui.theme.id} onchange={(e) => setTheme(e.currentTarget.value).then((err) => (settings.notice = err))}>
@@ -183,8 +188,8 @@
   </label>
 </header>
 
-<main>
-  <aside class="left"><SystemPanel /></aside>
+<main class:solo={ui.terminalOnly}>
+  {#if !ui.terminalOnly}<aside class="left"><SystemPanel /></aside>{/if}
   <div class="center">
     <section class="terminal" data-path-drop>
       <div class="tabs">
@@ -228,14 +233,15 @@
         <div class="term-body" class:hidden={ui.tab !== f}><FileViewer path={f} active={ui.tab === f} /></div>
       {/each}
     </section>
-    <div class="bottom"><FilesPanel /></div>
+    {#if !ui.terminalOnly}<div class="bottom"><FilesPanel /></div>{/if}
   </div>
-  <aside class="right">
+  {#if !ui.terminalOnly}<aside class="right">
     {#if isShown("network")}<NetworkPanel />{/if}
+    {#if isShown("commands")}<CommandsPanel />{/if}
     {#if isShown("tasks")}<TaskPanel />{/if}
     {#if isShown("claude")}<ClaudePanel />{/if}
     {#if isShown("this-mac")}<AboutPanel />{/if}
-  </aside>
+  </aside>{/if}
 </main>
 
 <ApprovalPopup />
@@ -258,6 +264,9 @@
   .brand img { width: 20px; height: 20px; margin-right: 8px; border-radius: 5px; }
   .brand b { font-weight: 700; letter-spacing: .16em; color: var(--accent); }
   .cwd { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: 0; font: var(--fs-meta) var(--mono); }
+  .mode { margin-left: auto; padding: 2px 8px; border: 1px solid var(--line-hi); background: none; cursor: pointer; color: var(--muted); font: var(--fs-label) var(--label); letter-spacing: .14em; }
+  .mode:hover, .mode.on { color: var(--accent); border-color: var(--accent); }
+  .notice + .mode { margin-left: 0; }
   .theme { display: flex; align-items: center; gap: 6px; }
   .notice {
     margin-left: auto; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 8px;
@@ -304,6 +313,10 @@
   /* Panels keep their height; the last one (This Mac) takes what is left. */
   .right > :global(*) { flex-shrink: 0; }
   .bottom { min-width: 0; min-height: 0; overflow: hidden; }
+  /* Terminal only (⌘B): the terminal fills the window. */
+  main.solo { grid-template-columns: minmax(0, 1fr); padding: 0; }
+  main.solo .center { grid-template-rows: minmax(0, 1fr); }
+  main.solo .terminal { border: 0; }
   @media (max-width: 1250px) {
     main { grid-template-columns: 300px minmax(0, 1fr); }
     .right { display: none; }

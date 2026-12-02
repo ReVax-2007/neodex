@@ -82,6 +82,7 @@ See [docs/cli.md](docs/cli.md) for every command.
 | ⌘= / ⌘- / ⌘0 | Bigger / smaller / default terminal text |
 | ⌘-click | Open a link |
 | ⌘S | Save the file in the current file tab |
+| ⌘B | Terminal only: hide every panel, or bring them back |
 | ⌃⌘F | Toggle fullscreen |
 | ⌘Q | Quit (asks first if a file has unsaved edits) |
 
@@ -111,6 +112,9 @@ In the Tasks tab, Get It Done's keys work: `j` `k` move, `space` completes, `a` 
   - Light: Catppuccin Latte, Solarized Light, GitHub Light, Gruvbox Light.
   - The classic schemes use the same terminal colours as Ghostty's and iTerm2's.
   - Any of Ghostty's 800+ themes, or your own Ghostty or `.itermcolors` file: type its name in the command palette, or set it in the config file.
+- **Terminal only:** ⌘B (or the TERMINAL ONLY button at the top) hides the side and bottom panels so the terminal fills the window. It stays that way across launches. Single panels can be hidden from the palette or the config file.
+- **Commands panel:** your saved commands, your shell's aliases, and the commands you run most (from your shell history). Click one to run it in the focused pane, ⌥-click to type it without running, ☆ to save it. The palette finds them too ("Run: …").
+- **Nerd Font icons:** a symbols-only [Nerd Font](https://www.nerdfonts.com) is built in, so `lsd`, `eza`, starship and other tools show their icons whatever terminal font you use.
 - **Config file:** `~/.config/neodex/config.toml` sets the theme, terminal font and hidden panels, and applies as soon as you save. "Edit config file" in the command palette creates it. See [docs/configuration.md](docs/configuration.md). Panels can also be hidden from the palette.
 
 ## Documentation

@@ -336,7 +336,7 @@ export const FONT_DEFAULT = 13;
 const FONT_MIN = 9, FONT_MAX = 24;
 const clampFont = (n: number) => Math.min(FONT_MAX, Math.max(FONT_MIN, Math.round(n)));
 
-export const DEFAULT_FAMILY = '"SF Mono", "JetBrains Mono", Menlo, monospace';
+export const DEFAULT_FAMILY = '"SF Mono", "JetBrains Mono", Menlo, "Symbols Nerd Font Mono", monospace';
 
 export const termFont = $state({
   /** What ⌘0 returns to: 13, or the config file's font-size. */

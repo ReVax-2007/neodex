@@ -1,3 +1,10 @@
+/* Nerd Font icons (lsd, eza, starship…) for any terminal font: only the symbols, one cell wide. MIT, see fonts/. */
+@font-face {
+  font-family: "Symbols Nerd Font Mono";
+  src: url("./assets/fonts/SymbolsNerdFontMono-Regular.ttf") format("truetype");
+  font-display: block;
+}
+
 /* Theme colours are set as CSS variables by src/lib/themes.ts (applyCss). */
 :root {
   --mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, monospace;

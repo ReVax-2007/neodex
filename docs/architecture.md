@@ -43,6 +43,7 @@ Why not Electron: it caused eDEX-UI's weight problem (hundreds of MB of RAM, ~10
 | `cli.rs` | The `neodex` control channel: per-launch token, hands requests to the UI and waits for its answer |
 | `tasks.rs` | Get It Done's SQLite database: list, add, edit, complete, soft-delete, undo; polls for outside changes |
 | `config.rs` | `~/.config/neodex/config.toml` (parsed and checked, watched for changes) and the folders theme files are read from |
+| `commands.rs` | The Commands panel's lists: aliases from an interactive login shell, most used commands from its history file |
 | `about.rs` | The facts for the This Mac panel (`system_profiler`, `sw_vers`, package counts), read once |
 
 ## UI (`src`)
@@ -59,6 +60,7 @@ Why not Electron: it caused eDEX-UI's weight problem (hundreds of MB of RAM, ~10
 | `lib/SystemPanel.svelte`, `NetworkPanel`, `ClaudePanel`, `AboutPanel`, `FilesPanel` | The panels |
 | `lib/FileViewer.svelte` | Code editor, markdown, images; registers unsaved files for the quit prompt |
 | `lib/CommandPalette.svelte`, `ApprovalPopup`, `QuitPrompt` | Overlays |
+| `lib/commands.svelte.ts`, `lib/CommandsPanel.svelte` | Saved commands, aliases and most used commands; running one in the focused pane |
 | `lib/config.svelte.ts` | The config file's state in the UI, hidden panels |
 | `lib/themeImport.ts` | Ghostty and `.itermcolors` theme files → neoDEX themes |
 | `lib/themes.ts` | Theme colours, and CSS variables derived from them with contrast checks |
@@ -72,6 +74,7 @@ Why not Electron: it caused eDEX-UI's weight problem (hundreds of MB of RAM, ~10
 | Terminal font size | `localStorage` (`neodex.fontSize`) |
 | Pinned folders, visit counts, last-used app | `localStorage` (`neodex.places`) |
 | Theme | `localStorage` (`neodex.theme`) |
+| Terminal-only mode, saved commands | `localStorage` (`neodex.terminalOnly`, `neodex.commands`) |
 | Tasks | Get It Done's database |
 | CLI token | `~/Library/Application Support/dev.neodex.app/cli-token` (0600, new each launch) |
 

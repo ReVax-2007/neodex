@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
 /// Panels that `hide-panels` can name.
-pub const PANELS: [&str; 6] = ["battery", "processes", "network", "tasks", "claude", "this-mac"];
+pub const PANELS: [&str; 7] = ["battery", "processes", "network", "commands", "tasks", "claude", "this-mac"];
 
 const TEMPLATE: &str = r##"# neoDEX settings. Saved changes apply within a couple of seconds.
 # Remove the leading "# " from a line to use it.
@@ -24,7 +24,7 @@ const TEMPLATE: &str = r##"# neoDEX settings. Saved changes apply within a coupl
 # font-family = "JetBrains Mono"
 # font-size = 13
 
-# Panels to hide: battery, processes, network, tasks, claude, this-mac
+# Panels to hide: battery, processes, network, commands, tasks, claude, this-mac
 # hide-panels = ["battery"]
 "##;
 

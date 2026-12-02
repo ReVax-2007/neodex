@@ -10,7 +10,16 @@ function savedSpec(): string {
   try { return localStorage.getItem(THEME_KEY) ?? ""; } catch { return ""; /* storage unavailable */ }
 }
 
-export const ui = $state({ theme: THEMES.find((t) => t.id === savedSpec()) ?? THEMES[0], tab: "terminal" });
+const SOLO_KEY = "neodex.terminalOnly";
+const savedSolo = () => { try { return localStorage.getItem(SOLO_KEY) === "1"; } catch { return false; } };
+
+/** `terminalOnly`: the side and bottom panels are hidden (⌘B), leaving just the terminal. */
+export const ui = $state({ theme: THEMES.find((t) => t.id === savedSpec()) ?? THEMES[0], tab: "terminal", terminalOnly: savedSolo() });
+
+export function toggleTerminalOnly() {
+  ui.terminalOnly = !ui.terminalOnly;
+  try { localStorage.setItem(SOLO_KEY, ui.terminalOnly ? "1" : "0"); } catch { /* ignore */ }
+}
 applyCss(ui.theme);
 
 /** Switch theme; resolves to an error message, or "". */

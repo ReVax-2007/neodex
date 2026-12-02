@@ -2,7 +2,8 @@
   import { tick } from "svelte";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { THEMES } from "./themes";
-  import { TASKS_TAB, changeDir, openFile, setTheme, ui } from "./state.svelte";
+  import { TASKS_TAB, changeDir, openFile, setTheme, toggleTerminalOnly, ui } from "./state.svelte";
+  import { commands, loadShellCommands, useCommand } from "./commands.svelte";
   import { PANELS, configPath, isShown, settings, togglePanel } from "./config.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { appsByUse, frequent, openIn, places } from "./places.svelte";
@@ -21,6 +22,7 @@
     if (open) {
       restoreFocus = document.activeElement as HTMLElement | null;
       query = ""; index = 0;
+      loadShellCommands();
       if (!themeFiles.length) invoke<{ source: string; name: string }[]>("theme_files").then((f) => (themeFiles = f)).catch(() => {});
       tick().then(() => input?.focus());
     }
@@ -28,6 +30,7 @@
 
   // Ghostty's and your own theme files; listed once you type, as there are hundreds.
   let themeFiles = $state<{ source: string; name: string }[]>([]);
+  const runIt = (c: string) => useCommand(c).then((err) => { if (err) settings.notice = err; });
   const pick = (spec: string) => setTheme(spec).then((err) => (settings.notice = err));
 
   const items = $derived.by((): Item[] => {
@@ -41,6 +44,7 @@
       { label: "Previous pane", hint: "⌘[", run: () => cyclePane(-1) },
       { label: "Rename tab…", run: onrename },
       { label: "Show tasks", run: () => (ui.tab = TASKS_TAB) },
+      { label: ui.terminalOnly ? "Show panels" : "Terminal only (hide panels)", hint: "⌘B", run: toggleTerminalOnly },
       { label: "Toggle fullscreen", hint: "⌃⌘F", run: async () => { const w = getCurrentWindow(); await w.setFullscreen(!(await w.isFullscreen())); } },
       ...terms.tabs.map((t, i) => ({ label: `Go to tab ${i + 1}: ${tabTitle(t)}`, hint: i < 9 ? `⌘${i + 1}` : undefined, run: () => selectTab(t.id) })),
       ...THEMES.map((t) => ({ label: `Theme: ${t.name}`, hint: ui.theme.id === t.id ? "current" : undefined, run: () => pick(t.id) })),
@@ -48,6 +52,11 @@
         const spec = `${f.source}:${f.name}`;
         return { label: `Theme: ${f.source === "ghostty" ? "Ghostty" : "File"} › ${f.name}`, hint: ui.theme.id === spec ? "current" : undefined, run: () => pick(spec) };
       }) : []),
+      ...commands.saved.map((c) => ({ label: `Run: ${c}`, hint: "saved", run: () => runIt(c) })),
+      ...(query.trim().length > 1 ? [
+        ...(commands.shell?.aliases ?? []).map((a) => ({ label: `Run: ${a.name}`, hint: a.value.length > 40 ? a.value.slice(0, 39) + "…" : a.value, run: () => runIt(a.name) })),
+        ...(commands.shell?.frequent ?? []).filter((f) => !commands.saved.includes(f.command)).map((f) => ({ label: `Run: ${f.command}`, hint: `used ${f.count}×`, run: () => runIt(f.command) })),
+      ] : []),
       { label: "Edit config file", hint: settings.state?.error ? "has an error" : undefined, run: async () => openFile(await configPath()) },
       ...PANELS.map((p) => ({ label: `${isShown(p.id) ? "Hide" : "Show"} ${p.label} panel`, run: () => togglePanel(p.id) })),
       ...(pane?.cwd ? appsByUse().map((a) => ({ label: `Open ${pretty(pane.cwd)} in ${a.name}`, run: () => openIn(a, pane.cwd) })) : []),

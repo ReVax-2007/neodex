@@ -206,6 +206,8 @@
       /* WebGL unavailable (or too many contexts): DOM renderer */
     }
     fit.fit();
+    // Glyphs drawn before the bundled icon font finished loading were cached without it.
+    document.fonts.load(`${termFont.size}px "Symbols Nerd Font Mono"`, "\ue5ff").then(() => t.clearTextureAtlas()).catch(() => {});
 
     // Output from the last session goes in first, then the new shell's.
     const old = takeRestored(paneId);

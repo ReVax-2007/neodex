@@ -1,6 +1,7 @@
 mod about;
 mod approvals;
 mod claude;
+mod commands;
 mod config;
 mod cli;
 mod fs;
@@ -82,6 +83,7 @@ const UI_ITEMS: &[(&str, &str, &str)] = &[
     ("font-bigger", "Bigger Text", "CmdOrCtrl+="),
     ("font-smaller", "Smaller Text", "CmdOrCtrl+-"),
     ("font-reset", "Actual Size", "CmdOrCtrl+0"),
+    ("terminal-only", "Terminal Only", "CmdOrCtrl+B"),
 ];
 
 /// neoDEX's menu. Built by hand rather than from `Menu::default` because two default
@@ -152,6 +154,7 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                 true,
                 &[
                     &item("palette")?,
+                    &item("terminal-only")?,
                     &sep()?,
                     &item("next-tab")?,
                     &item("prev-tab")?,
@@ -245,6 +248,7 @@ pub fn run() {
             config::config_create,
             config::theme_files,
             config::theme_file,
+            commands::shell_commands,
             pty::pty_state,
             pty::pty_spawn,
             pty::pty_write,

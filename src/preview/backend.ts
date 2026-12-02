@@ -280,6 +280,11 @@ export function createBackend(opts: PreviewOptions) {
         return { path: "/Users/neo/.config/neodex/config.toml", exists: !!opts.configError, config: { hidePanels: [] },
           error: opts.configError ? "unknown field `colour`, expected one of `theme`, `font-family`, `font-size`, `hide-panels`" : null };
       case "config_create": return "/Users/neo/.config/neodex/config.toml";
+      case "shell_commands": return {
+        shell: "zsh",
+        aliases: [{ name: "gst", value: "git status" }, { name: "gco", value: "git checkout" }, { name: "ll", value: "lsd -l" }, { name: "la", value: "lsd -la" }, { name: "dev", value: "npm run dev" }],
+        frequent: [{ command: "git status", count: 212 }, { command: "npm run tauri dev", count: 88 }, { command: "cargo test --lib", count: 41 }, { command: "ls", count: 39 }, { command: "claude", count: 25 }],
+      };
       case "theme_files": return [{ source: "ghostty", name: "Kanagawa Wave" }, { source: "ghostty", name: "Everforest Dark Hard" }, { source: "file", name: "Broken.conf" }];
       case "theme_file":
         if (args.name === "Broken.conf") throw new Error("not a theme");

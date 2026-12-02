@@ -12,9 +12,9 @@ hide-panels = ["battery", "this-mac"]
 | Setting | Values |
 |---|---|
 | `theme` | A built-in theme id, a Ghostty theme, or a theme file (see below) |
-| `font-family` | Any installed monospace font. Falls back to SF Mono, then Menlo |
+| `font-family` | Any installed monospace font. Falls back to SF Mono, then Menlo. Nerd Font icons work with any font (a symbols-only Nerd Font is built in) |
 | `font-size` | 8 to 32. ⌘= / ⌘- change it for the session; ⌘0 goes back to this value |
-| `hide-panels` | Any of `battery`, `processes`, `network`, `tasks`, `claude`, `this-mac` |
+| `hide-panels` | Any of `battery`, `processes`, `network`, `commands`, `tasks`, `claude`, `this-mac`. ⌘B hides all of them at once |
 
 If the file has a mistake (an unknown setting, a value out of range, broken TOML), neoDEX keeps the defaults and shows the problem at the top of the window until you fix it.
 
