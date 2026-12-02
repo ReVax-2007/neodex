@@ -1,0 +1,247 @@
+mod about;
+mod approvals;
+mod claude;
+mod cli;
+mod fs;
+mod http;
+mod net;
+mod power;
+mod pty;
+mod stats;
+mod tasks;
+
+use std::path::PathBuf;
+
+use tauri::menu::{Menu, MenuItem};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+
+/// Directory the first terminal starts in: the path argument, else the directory
+/// `neodex` was run from, or $HOME when launched from Finder (cwd `/`).
+pub struct StartDir(pub PathBuf);
+
+fn start_dir() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| "/".into());
+    if let Some(arg) = std::env::args_os().nth(1).map(PathBuf::from) {
+        if arg.is_dir() {
+            return arg.canonicalize().unwrap_or(arg);
+        }
+    }
+    match std::env::current_dir() {
+        Ok(d) if d != PathBuf::from("/") => d,
+        _ => home,
+    }
+}
+
+const QUIT_ID: &str = "neodex-quit";
+
+/// Quit now, or, while a file tab has unsaved edits, ask the UI (which saves or
+/// discards, then calls `quit_app`).
+fn request_quit(app: &AppHandle) {
+    if app.state::<pty::Unsaved>().get() {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.set_focus();
+        }
+        let _ = app.emit("quit-requested", ());
+    } else {
+        app.exit(0);
+    }
+}
+
+/// Quit without asking: the UI has saved or deliberately discarded every edit.
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    app.state::<pty::Unsaved>().set(false);
+    app.exit(0);
+}
+
+/// Menu items whose action happens in the UI (sent as a `menu` event with the item id).
+const UI_ITEMS: &[(&str, &str, &str)] = &[
+    ("new-tab", "New Tab", "CmdOrCtrl+T"),
+    ("split-right", "Split Right", "CmdOrCtrl+D"),
+    ("split-down", "Split Down", "CmdOrCtrl+Shift+D"),
+    ("close", "Close Pane or Tab", "CmdOrCtrl+W"),
+    ("palette", "Command Palette…", "CmdOrCtrl+Shift+P"),
+    ("next-tab", "Next Tab", "CmdOrCtrl+Shift+]"),
+    ("prev-tab", "Previous Tab", "CmdOrCtrl+Shift+["),
+];
+
+/// neoDEX's menu. Built by hand rather than from `Menu::default` because two default
+/// items act behind the UI's back: Quit calls `NSApp terminate:` (skipping the unsaved
+/// edits check) and Close Window (⌘W) closes the whole app instead of one pane.
+fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    use tauri::menu::{PredefinedMenuItem as P, Submenu};
+    let item = |id: &str| -> tauri::Result<MenuItem<tauri::Wry>> {
+        let &(id, label, key) = UI_ITEMS
+            .iter()
+            .find(|(i, ..)| *i == id)
+            .expect("known menu item");
+        MenuItem::with_id(app, id, label, true, Some(key))
+    };
+    let sep = || P::separator(app);
+    Menu::with_items(
+        app,
+        &[
+            &Submenu::with_items(
+                app,
+                "neoDEX",
+                true,
+                &[
+                    &P::about(app, None, None)?,
+                    &sep()?,
+                    &P::services(app, None)?,
+                    &sep()?,
+                    &P::hide(app, None)?,
+                    &P::hide_others(app, None)?,
+                    &P::show_all(app, None)?,
+                    &sep()?,
+                    &MenuItem::with_id(app, QUIT_ID, "Quit neoDEX", true, Some("CmdOrCtrl+Q"))?,
+                ],
+            )?,
+            &Submenu::with_items(
+                app,
+                "Shell",
+                true,
+                &[
+                    &item("new-tab")?,
+                    &item("split-right")?,
+                    &item("split-down")?,
+                    &sep()?,
+                    &item("close")?,
+                ],
+            )?,
+            &Submenu::with_items(
+                app,
+                "Edit",
+                true,
+                &[
+                    &P::undo(app, None)?,
+                    &P::redo(app, None)?,
+                    &sep()?,
+                    &P::cut(app, None)?,
+                    &P::copy(app, None)?,
+                    &P::paste(app, None)?,
+                    &P::select_all(app, None)?,
+                ],
+            )?,
+            &Submenu::with_items(
+                app,
+                "View",
+                true,
+                &[
+                    &item("palette")?,
+                    &sep()?,
+                    &item("next-tab")?,
+                    &item("prev-tab")?,
+                    &sep()?,
+                    &P::fullscreen(app, None)?,
+                ],
+            )?,
+            &Submenu::with_items(
+                app,
+                "Window",
+                true,
+                &[&P::minimize(app, None)?, &P::maximize(app, None)?],
+            )?,
+        ],
+    )
+}
+
+/// Where the first terminal should open (see `StartDir`).
+#[tauri::command]
+fn get_start_dir(dir: tauri::State<'_, StartDir>) -> String {
+    dir.0.to_string_lossy().into_owned()
+}
+
+/// ⌘W on the last pane: quit, asking first if files are unsaved.
+#[tauri::command]
+fn quit_request(app: AppHandle) {
+    request_quit(&app);
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        // Must be first: a second launch (`neodex` again) hands its directory to the running
+        // app, which opens a tab there, and exits before starting anything of its own.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            let dir = argv
+                .get(1)
+                .map(PathBuf::from)
+                .filter(|p| p.is_dir())
+                .unwrap_or_else(|| PathBuf::from(&cwd));
+            let _ = app.emit("open-dir", dir.to_string_lossy());
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
+        .manage(StartDir(start_dir()))
+        .manage(pty::Sessions::default())
+        .manage(pty::Unsaved::default())
+        .manage(approvals::Pending::default())
+        .manage(claude::Latest::default())
+        .manage(cli::Cli::default())
+        .setup(|app| {
+            app.set_menu(menu(app.handle())?)?;
+            app.on_menu_event(|app, e| {
+                let id = e.id().as_ref();
+                if id == QUIT_ID {
+                    request_quit(app);
+                } else if UI_ITEMS.iter().any(|(i, ..)| *i == id) {
+                    let _ = app.emit("menu", id);
+                }
+            });
+            cli::init(app.handle());
+            stats::spawn_sampler(app.handle().clone());
+            net::spawn_sampler(app.handle().clone());
+            approvals::spawn_server(app.handle().clone());
+            claude::spawn_poller(app.handle().clone());
+            tasks::spawn_watcher(app.handle().clone());
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Closing the only window quits; with unsaved edits, ask first.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.app_handle().state::<pty::Unsaved>().get() {
+                    api.prevent_close();
+                    request_quit(window.app_handle());
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            quit_app,
+            quit_request,
+            get_start_dir,
+            cli::cli_respond,
+            about::about,
+            pty::pty_state,
+            pty::pty_spawn,
+            pty::pty_write,
+            pty::pty_resize,
+            pty::pty_kill,
+            pty::pty_cwd,
+            pty::pty_busy,
+            pty::set_unsaved,
+            fs::list_dir,
+            fs::open_path,
+            fs::folder_apps,
+            fs::open_in_app,
+            fs::read_text_file,
+            fs::write_text_file,
+            fs::read_binary_file,
+            claude::claude_usage,
+            stats::system_info,
+            approvals::approval_respond,
+            approvals::approval_pending,
+            tasks::tasks_list,
+            tasks::task_add,
+            tasks::task_update,
+            tasks::task_set_completed,
+            tasks::task_delete,
+            tasks::task_undo_delete,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running neoDEX");
+}

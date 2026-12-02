@@ -1,0 +1,195 @@
+#!/bin/sh
+# Launch neoDEX, or control a running one. Installed as both `neodex` and `neo`.
+# `neodex help` lists every command; `neodex help COMMAND` explains one.
+# Override the app location with NEODEX_APP=/path/to/neoDEX.app
+set -e
+
+PROG="$(basename "$0")"
+REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+APP="${NEODEX_APP:-$REPO/src-tauri/target/release/bundle/macos/neoDEX.app}"
+BIN="$APP/Contents/MacOS/neodex"
+
+usage() {
+  cat <<EOF
+neoDEX: a fullscreen sci-fi terminal and system monitor.
+
+Usage:
+  $(printf '%-26s' "$PROG [DIR]")Open neoDEX in DIR (default: this folder).
+                            If it's already open, adds a tab there instead.
+  $(printf '%-26s' "$PROG COMMAND [ARGS...]")Control the running neoDEX.
+
+Commands:
+  ls [--json]                       List tabs and panes
+  split [-d right|down] [-t PANE] [-- CMD…]
+                                    Split a pane, optionally running CMD
+  new-tab [-c DIR] [-- CMD…]        Open a tab, optionally running CMD
+  send [-t PANE] [--no-enter] TEXT… Type TEXT into a pane (and press Enter)
+  capture [-t PANE] [-n LINES]      Print a pane's screen, or its last LINES lines
+  focus -t PANE                     Switch to a pane
+  close [-t PANE]                   Close a pane
+  notify [-t PANE] [MESSAGE…]       Flag a pane as needing attention
+  rename [-t PANE] [NAME…]          Name a pane's tab (no NAME: back to automatic)
+  help [COMMAND]                    Show this, or details for one command
+
+Options:
+  -h, --help                        Show this help
+  -V, --version                     Print the version
+
+PANE is a pane id from \`$PROG ls\`. Inside neoDEX it defaults to the pane you run
+the command in (\$NEODEX_PANE); outside, to the focused pane.
+
+Environment:
+  NEODEX_APP     Path to neoDEX.app (default: this repo's release build)
+  NEODEX_PANE    Set in each neoDEX shell: that pane's id
+  NEODEX_PORT    Set in each neoDEX shell: the control port (default 47821)
+
+Exit status: 0 ok, 1 bad usage or the command failed, 4 neoDEX isn't running.
+\`neodex\` and \`neo\` are the same command.
+EOF
+}
+
+# Details for one command.
+help_for() {
+  case "$1" in
+    ls) cat <<EOF
+Usage: $PROG ls [--json]
+
+List every pane: its tab, id (* marks the focused one), status (idle, running,
+done, attention), foreground program and working directory.
+
+  --json    Print an array of {tab, tabName, pane, focused, status, program, cwd}
+EOF
+    ;;
+    split) cat <<EOF
+Usage: $PROG split [-d right|down] [-t PANE] [-- CMD…]
+
+Split PANE in two and print the new pane's id. The new shell starts in the same
+folder. With CMD, it's typed into the new shell.
+
+  -d right|down   Where the new pane goes (default: right)
+  -t PANE         Pane to split
+
+Example: $PROG split -d down -- npm run dev
+EOF
+    ;;
+    new-tab) cat <<EOF
+Usage: $PROG new-tab [-c DIR] [-- CMD…]
+
+Open a tab and print its pane's id. With CMD, it's typed into the new shell.
+
+  -c DIR    Start in DIR (default: the calling pane's folder)
+
+Example: $PROG new-tab -c ~/code/api -- cargo watch -x test
+EOF
+    ;;
+    send) cat <<EOF
+Usage: $PROG send [-t PANE] [--no-enter] TEXT…
+
+Type TEXT into a pane's shell, then press Enter. Words are joined with spaces.
+
+  -t PANE       Pane to type into
+  --no-enter    Don't press Enter
+
+Example: $PROG send -t 3 git status
+EOF
+    ;;
+    capture) cat <<EOF
+Usage: $PROG capture [-t PANE] [-n LINES]
+
+Print what a pane shows. Trailing blank lines are dropped.
+
+  -t PANE     Pane to read
+  -n LINES    Print the last LINES lines of its scrollback instead of the screen
+
+Example: $PROG capture -t 3 -n 50 | grep error
+EOF
+    ;;
+    focus) cat <<EOF
+Usage: $PROG focus -t PANE
+
+Switch to PANE's tab and focus it.
+EOF
+    ;;
+    close) cat <<EOF
+Usage: $PROG close [-t PANE]
+
+Close a pane and end its shell. Closing the last pane of a tab closes the tab.
+EOF
+    ;;
+    notify) cat <<EOF
+Usage: $PROG notify [-t PANE] [MESSAGE…]
+
+Mark a pane's tab red with MESSAGE (default: "Needs attention") until you look
+at it. Bounces the Dock icon when neoDEX isn't focused.
+
+Example: long-job; $PROG notify "long-job finished"
+EOF
+    ;;
+    rename) cat <<EOF
+Usage: $PROG rename [-t PANE] [NAME…]
+
+Name the tab that holds PANE. Without NAME, the tab goes back to showing its
+folder or program.
+EOF
+    ;;
+    help|"") usage ;;
+    *) echo "$PROG: unknown command: $1" >&2; echo "Run '$PROG help' for the list." >&2; exit 1 ;;
+  esac
+}
+
+version() {
+  V="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist" 2>/dev/null || true)"
+  [ -n "$V" ] || V="$(sed -n 's/^ *"version": *"\(.*\)",*$/\1/p' "$REPO/package.json" | head -1)"
+  echo "neoDEX $V"
+}
+
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+  -V|--version|version) version; exit 0 ;;
+  help) help_for "${2:-}"; exit 0 ;;
+  ls|split|new-tab|send|capture|focus|close|notify|rename)
+    if [ "${2:-}" = "-h" ] || [ "${2:-}" = "--help" ]; then help_for "$1"; exit 0; fi
+    TOKEN_FILE="$HOME/Library/Application Support/dev.neodex.app/cli-token"
+    if [ ! -r "$TOKEN_FILE" ]; then
+      echo "$PROG: neoDEX isn't running (start it with: $PROG)" >&2
+      exit 4
+    fi
+    OUT="$(mktemp)"; HDR="$(mktemp)"
+    trap 'rm -f "$OUT" "$HDR"' EXIT
+    # The token goes in a header file (mktemp: owner-only), never on curl's command line,
+    # which other users can read with `ps`.
+    printf 'X-Neodex-Token: %s\n' "$(cat "$TOKEN_FILE")" > "$HDR"
+    # Arguments travel NUL-separated, so any text survives unquoted.
+    CODE="$(printf '%s\0' "$@" | curl -s --max-time 20 -o "$OUT" -w '%{http_code}' \
+      -X POST "http://127.0.0.1:${NEODEX_PORT:-47821}/cli" \
+      -H @"$HDR" -H "X-Neodex-Pane: ${NEODEX_PANE:-}" \
+      --data-binary @-)" || CODE=000
+    case "$CODE" in
+      200) cat "$OUT"; exit 0 ;;
+      400) cat "$OUT" >&2; exit 1 ;;
+      000) echo "$PROG: neoDEX isn't running (start it with: $PROG)" >&2; exit 4 ;;
+      *) cat "$OUT" >&2; exit 4 ;;
+    esac
+    ;;
+  -*) echo "$PROG: unknown option: $1" >&2; echo "Run '$PROG help' for the list." >&2; exit 1 ;;
+esac
+
+if [ "$#" -gt 1 ]; then
+  echo "$PROG: unknown command: $1" >&2; echo "Run '$PROG help' for the list." >&2; exit 1
+fi
+
+if [ ! -x "$BIN" ]; then
+  echo "$PROG: app not built yet. Run: (cd \"$REPO\" && npm run build:app)" >&2
+  exit 1
+fi
+
+DIR="${1:-$PWD}"
+if [ ! -d "$DIR" ]; then
+  echo "$PROG: not a folder or a command: $1" >&2; echo "Run '$PROG help' for the list." >&2
+  exit 1
+fi
+DIR="$(cd "$DIR" && pwd)"
+
+# Detach so closing this terminal doesn't close neoDEX.
+cd "$DIR"
+nohup "$BIN" "$DIR" >/dev/null 2>&1 &

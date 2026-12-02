@@ -1,0 +1,70 @@
+#compdef neodex neo
+# zsh completion for neoDEX's command (`neodex`, also installed as `neo`).
+# Installed by `npm run install:cli`; see docs/cli.md.
+
+# Pane ids from the running neoDEX, described by status and folder.
+_neodex_panes() {
+  local -a panes
+  local line id st
+  for line in ${(f)"$(_call_program panes $_neodex_cmd ls --json 2>/dev/null)"}; do
+    case $line in
+      *'"pane":'*) id=${${line##*: }%,} ;;
+      *'"status":'*) st=${${line##*: \"}%\"*} ;;
+      *'"cwd":'*) [[ -n $id ]] && panes+=("$id:$st  ${${${line##*: \"}%\"*}/#$HOME/~}"); id= ;;
+    esac
+  done
+  (( $#panes )) || { _message 'pane id (is neoDEX running?)'; return 1 }
+  _describe -t panes 'pane' panes -V panes
+}
+
+_neodex() {
+  local _neodex_cmd=$words[1] curcontext=$curcontext state line ret=1
+  local -a cmds=(
+    'ls:list tabs and panes'
+    'split:split a pane, optionally running a command'
+    'new-tab:open a tab, optionally running a command'
+    'send:type text into a pane'
+    'capture:print a pane'\''s screen or last lines'
+    'focus:switch to a pane'
+    'close:close a pane'
+    'notify:flag a pane as needing attention'
+    'rename:name a pane'\''s tab'
+    'help:show help for neodex or one command'
+  )
+  local pane='-t[pane (default: this one)]:pane:_neodex_panes'
+
+  _arguments -C \
+    '(- :)'{-h,--help}'[show help]' \
+    '(- :)'{-V,--version}'[print the version]' \
+    '1: :->first' \
+    '*:: :->args' && ret=0
+
+  case $state in
+    first)
+      _describe -t commands 'neodex command' cmds && ret=0
+      _path_files -/ -X 'folder to open' && ret=0
+      ;;
+    args)
+      curcontext=${curcontext%:*}-$words[1]:
+      case $words[1] in
+        ls) _arguments '--json[print JSON]' && ret=0 ;;
+        split)
+          _arguments \
+            '-d[where the new pane goes]:direction:((right\:"beside it" down\:"below it"))' \
+            $pane '(-)*::command to run:_normal' && ret=0 ;;
+        new-tab)
+          _arguments '-c[start folder]:folder:_path_files -/' '(-)*::command to run:_normal' && ret=0 ;;
+        send) _arguments $pane '--no-enter[don'\''t press Enter]' '*:text: ' && ret=0 ;;
+        capture) _arguments $pane '-n[last lines of scrollback]:lines: ' && ret=0 ;;
+        focus|close) _arguments $pane && ret=0 ;;
+        notify) _arguments $pane '*:message: ' && ret=0 ;;
+        rename) _arguments $pane '*:tab name: ' && ret=0 ;;
+        help) (( CURRENT == 2 )) && _describe -t commands 'command' cmds && ret=0 ;;
+        *) _message 'no more arguments' ;;
+      esac
+      ;;
+  esac
+  return ret
+}
+
+_neodex "$@"

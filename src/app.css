@@ -1,0 +1,64 @@
+/* Theme colours are set as CSS variables by src/lib/themes.ts (applyCss). */
+:root {
+  --mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, monospace;
+  --label: "SF Pro Display", -apple-system, system-ui, sans-serif;
+  /* Type scale: tracked caps labels, secondary meta, body/data, panel values, the clock. */
+  --fs-label: 10px;
+  --fs-meta: 11px;
+  --fs-body: 12px;
+  --fs-value: 15px;
+  --fs-clock: 44px;
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
+}
+* { box-sizing: border-box; }
+html, body, #app { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 12px/1.4 var(--mono);
+  overflow: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+body::before { /* faint grid like the original */
+  content: ""; position: fixed; inset: 0; pointer-events: none; z-index: -1;
+  background-image: radial-gradient(var(--line) 1px, transparent 1px);
+  background-size: 22px 22px; opacity: .5;
+}
+
+/* Shared panel chrome: thin rule with a label on each side. */
+.panel { position: relative; padding: 8px 12px 12px; border-top: 1px solid var(--line-hi); background: var(--panel); }
+.panel::before { content: ""; position: absolute; left: 0; top: -1px; width: 18px; height: 1px; background: var(--accent); }
+.title {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+  font: var(--fs-label) var(--label); letter-spacing: .14em; text-transform: uppercase; color: var(--accent-dim);
+  margin-bottom: 8px;
+}
+.title b { font-weight: 400; letter-spacing: .02em; text-transform: none; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Label-over-value cells, e.g. UPTIME / 1:09:51 */
+.cells { display: flex; justify-content: space-between; gap: 8px; margin: 4px 0 10px; }
+.cells:last-child { margin-bottom: 0; }
+.cell small { display: block; margin-bottom: 2px; font: var(--fs-label) var(--label); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+.cell span { font: var(--fs-value) var(--label); color: var(--text); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cell.minor span { font-size: var(--fs-body); color: var(--muted); }
+.cell.right { text-align: right; }
+
+.bar { height: 4px; background: var(--accent-faint); }
+.bar > div { height: 100%; background: var(--accent); transition: width .6s var(--ease-out); }
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}
+
+/* Browser surfaces, themed from the palette */
+::selection { background: var(--line-hi); color: var(--text); }
+:focus { outline: none; }
+:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+* { scrollbar-width: thin; scrollbar-color: var(--line-hi) transparent; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; border: 2px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background: var(--line-hi); background-clip: padding-box; }
+::-webkit-scrollbar-corner { background: transparent; }

@@ -1,0 +1,127 @@
+# neoDEX
+
+A fullscreen sci-fi terminal and system monitor for macOS, in the spirit of [eDEX-UI](https://github.com/GitSquared/edex-ui) (archived in 2021). Rust and Tauri instead of Electron: a ~10 MB app that reads its stats in-process.
+
+The shell sits in the middle with tabs and splits. Around it:
+
+- **System:** clock, uptime, CPU graphs, temperature, memory, swap, top processes.
+- **Battery:** charge, time left, health, cycles, power draw, plus Bluetooth accessories.
+- **Network:** IP, ping, public IP, DNS, traffic.
+- **Tasks:** your [Get It Done](~/Desktop/To-Do-Manager) list.
+- **Claude usage:** your Claude plan limits.
+- **This Mac:** a neofetch-style summary.
+- **Files:** pinned and frequent folders, with a file viewer and editor.
+
+```
+┌ System ─────┐┌ tabs · splits ─────────────────────┐┌ Network ────┐
+│ Battery     ││ shell                              ││ Tasks       │
+│ Processes   │├ Files: places · grid · disk ───────┤│ Claude      │
+└─────────────┘└────────────────────────────────────┘└ This Mac ───┘
+```
+
+## Requirements
+
+- macOS on Apple silicon (Intel should work but isn't tested)
+- [Rust](https://rustup.rs) and Node.js 20.19 or newer (for Vite 8) to build it
+
+## Install
+
+```bash
+npm install
+```
+
+```bash
+npm run build:app
+```
+
+```bash
+npm run install:cli
+```
+
+`build:app` produces `src-tauri/target/release/bundle/macos/neoDEX.app`.
+
+`install:cli` sets up the commands:
+
+- It links `neodex` and its short name `neo` into `~/.local/bin`, which must be on your `PATH`.
+- It installs zsh tab completion for both names: in oh-my-zsh's `custom/completions` if you use oh-my-zsh, otherwise in Homebrew's `site-functions`.
+- Open a new shell, or run `exec zsh`, to load the completion.
+
+## Use
+
+```bash
+neo                 # open neoDEX here (or a new tab here, if it's already open)
+neo ~/code/api      # open it in another folder
+neo help            # every command, flag and environment variable
+```
+
+Typing `exit` in the last shell quits neoDEX. Inside neoDEX the same command controls the app, which is handy in scripts and for AI agents:
+
+```bash
+neo split -d down -- npm run dev     # split this pane and run the dev server below
+neo capture -t 3 -n 50 | grep error  # read the last 50 lines of pane 3
+neo notify "deploy finished"         # flag this tab and bounce the Dock icon
+```
+
+See [docs/cli.md](docs/cli.md) for every command.
+
+## Keyboard
+
+| Keys | Action |
+|---|---|
+| ⌘T | New tab |
+| ⌘D / ⇧⌘D | Split right / down |
+| ⌘W | Close pane (the tab closes with its last pane) |
+| ⌘1 – ⌘9 | Go to tab (⌘9 is the last tab) |
+| ⌘] / ⌘[ | Next / previous pane |
+| ⇧⌘] / ⇧⌘[ | Next / previous tab |
+| ⇧⌘P | Command palette: actions, tabs, themes, folders, open in app |
+| ⌘S | Save the file in the current file tab |
+| ⌃⌘F | Toggle fullscreen |
+| ⌘Q | Quit (asks first if a file has unsaved edits) |
+
+In the Tasks tab, Get It Done's keys work: `j` `k` move, `space` completes, `a` adds, `e` edits, `p` sets the priority, `d` deletes, `u` undoes the delete, `/` searches.
+
+## Features
+
+- **Tabs and splits:** drag the dividers between panes, and double-click a tab to rename it.
+  - A tab's dot shows a spinner while a program runs.
+  - It turns green when a long command finishes while you're looking elsewhere.
+  - It turns red on a bell or a desktop notification, which Claude Code and other tools send.
+  - Tabs, splits and folders come back after a relaunch.
+- **Files:** the grid follows the shell's folder.
+  - Click a folder to `cd` into it. Click a file to open it in a tab: code gets an editor, markdown is rendered, images are previewed.
+  - Drag a file onto the terminal to type its path.
+- **Places:** pinned folders and the folders you visit most. Right-click any folder to go there, open a tab there, pin it, copy its path, or open it in Finder, VS Code, a JetBrains IDE, a Git client or another terminal.
+- **Tasks:** the same database as the Get It Done terminal app. Changes show in both apps within two seconds.
+- **Claude Code:**
+  - An approval popup for Claude Code's permission requests: ⌘↩ allows, esc denies.
+  - The Claude usage panel.
+  - See [docs/integrations.md](docs/integrations.md).
+- **Themes** (top right or the command palette):
+  - neoDEX's own: Tron, Amber, Ghost, Phosphor, Crimson, Synth, Paper.
+  - Dark: Dracula, Nord, Catppuccin Mocha, Tokyo Night, Gruvbox Dark, One Dark, Solarized Dark, Rosé Pine, Monokai Pro, iTerm2 Default.
+  - Light: Catppuccin Latte, Solarized Light, GitHub Light, Gruvbox Light.
+  - The classic schemes use the same terminal colours as Ghostty's and iTerm2's.
+
+## Documentation
+
+| | |
+|---|---|
+| [docs/cli.md](docs/cli.md) | The `neodex` / `neo` command: launching, controlling panes, completion, exit codes |
+| [docs/integrations.md](docs/integrations.md) | Claude Code approvals and usage, notifications, Get It Done |
+| [docs/architecture.md](docs/architecture.md) | How the Rust core and the Svelte UI fit together, module by module |
+| [docs/development.md](docs/development.md) | Building, the browser preview, tests, project layout |
+| [PLAN.md](PLAN.md) | Why neoDEX exists and the roadmap |
+
+## Privacy
+
+Most of what neoDEX shows is read on your Mac. It contacts three places:
+
+- **Cloudflare:** to look up your public IP.
+- **1.1.1.1:** a TCP ping.
+- **api.anthropic.com:** for Claude usage, using the token Claude Code keeps in your Keychain. neoDEX never refreshes or stores that token.
+
+The control port (127.0.0.1:47821) only takes requests from your own Mac:
+
+- The `neodex` command must send a token that changes every launch and is readable only by you.
+- Requests from web pages are refused.

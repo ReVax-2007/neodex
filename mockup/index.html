@@ -1,0 +1,484 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>neodex mockup</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #05080c;
+    --bg2: #08111a;
+    --panel: rgba(9, 20, 29, .78);
+    --line: rgba(62, 230, 255, .18);
+    --line-hi: rgba(62, 230, 255, .45);
+    --accent: #3ee6ff;
+    --accent-dim: rgba(62, 230, 255, .6);
+    --accent-faint: rgba(62, 230, 255, .08);
+    --ok: #5dffb0;
+    --warn: #ffb347;
+    --danger: #ff5c7a;
+    --text: #cfefff;
+    --muted: #5f7d8c;
+    --mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background:
+      radial-gradient(ellipse at 50% -20%, rgba(62,230,255,.10), transparent 60%),
+      linear-gradient(var(--bg), var(--bg));
+    color: var(--text);
+    font: 12px/1.45 var(--mono);
+    overflow: hidden;
+  }
+  body::before { /* faint grid */
+    content: ""; position: fixed; inset: 0; pointer-events: none;
+    background-image: linear-gradient(var(--accent-faint) 1px, transparent 1px),
+                      linear-gradient(90deg, var(--accent-faint) 1px, transparent 1px);
+    background-size: 32px 32px; opacity: .35;
+  }
+  body::after { /* scanlines */
+    content: ""; position: fixed; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(transparent 0 2px, rgba(0,0,0,.18) 2px 3px);
+  }
+
+  .app { position: relative; height: 100%; display: grid; grid-template-rows: 36px 1fr 168px; gap: 8px; padding: 0 8px 8px; }
+
+  /* ── top bar ── */
+  header { display: flex; align-items: center; gap: 14px; border-bottom: 1px solid var(--line); padding-left: 64px; }
+  .lights { position: absolute; left: 16px; top: 12px; display: flex; gap: 8px; }
+  .lights i { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; }
+  .lights i:nth-child(2) { background: #febc2e; } .lights i:nth-child(3) { background: #28c840; }
+  .brand { letter-spacing: .4em; color: var(--accent); font-weight: 600; text-shadow: 0 0 12px rgba(62,230,255,.6); }
+  .chips { margin-left: auto; display: flex; gap: 16px; color: var(--muted); }
+  .chips b { color: var(--text); font-weight: 400; }
+  .palette-btn { border: 1px solid var(--line-hi); background: transparent; color: var(--accent); font: inherit; padding: 3px 10px; cursor: pointer; }
+  .palette-btn:hover { background: var(--accent-faint); }
+
+  main { display: grid; grid-template-columns: 290px 1fr 300px; gap: 8px; min-height: 0; }
+  .rail { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+
+  /* ── panels ── */
+  .panel { position: relative; border: 1px solid var(--line); background: var(--panel); padding: 10px 12px; backdrop-filter: blur(6px); }
+  .panel::before, .panel::after { /* corner brackets */
+    content: ""; position: absolute; width: 10px; height: 10px; border: 1px solid var(--accent);
+  }
+  .panel::before { top: -1px; left: -1px; border-right: 0; border-bottom: 0; }
+  .panel::after { bottom: -1px; right: -1px; border-left: 0; border-top: 0; }
+  .panel h2 { margin: 0 0 8px; font-size: 10.5px; font-weight: 400; letter-spacing: .2em; color: var(--accent-dim); display: flex; justify-content: space-between; align-items: baseline; }
+  .panel h2 span { letter-spacing: 0; color: var(--accent); font-size: 12px; }
+  .grow { flex: 1; min-height: 0; overflow: hidden; }
+  .muted { color: var(--muted); }
+  canvas { display: block; width: 100%; }
+
+  .clock { font-size: 40px; font-weight: 300; letter-spacing: .06em; color: var(--accent); text-shadow: 0 0 18px rgba(62,230,255,.45); line-height: 1; }
+  .date { display: flex; justify-content: space-between; color: var(--muted); margin-top: 6px; }
+
+  .cores { display: grid; grid-template-columns: repeat(12, 1fr); gap: 3px; height: 38px; margin-top: 8px; }
+  .core { background: var(--accent-faint); display: flex; align-items: flex-end; }
+  .core div { width: 100%; background: var(--accent); transition: height .5s; }
+  .kv { display: flex; justify-content: space-between; margin-top: 6px; }
+  .bar { height: 5px; background: var(--accent-faint); margin: 4px 0 8px; }
+  .bar div { height: 100%; background: var(--accent); transition: width .5s; }
+  .bar.seg { display: flex; }
+  .bar.seg div:nth-child(2) { background: #2b8fa3; } .bar.seg div:nth-child(3) { background: #1d4f5c; }
+  .legend { display: flex; gap: 12px; color: var(--muted); font-size: 11px; }
+  .legend i { display: inline-block; width: 7px; height: 7px; margin-right: 4px; background: var(--accent); }
+
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th { text-align: left; color: var(--muted); font-weight: 400; padding-bottom: 4px; }
+  td { padding: 2px 0; white-space: nowrap; }
+  td:nth-child(2) { max-width: 92px; overflow: hidden; text-overflow: ellipsis; }
+  th:nth-child(n+3), td:nth-child(n+3) { text-align: right; }
+  tbody tr { cursor: default; }
+  tbody tr:hover { background: var(--accent-faint); }
+  .kill { visibility: hidden; color: var(--danger); border: 0; background: none; font: inherit; cursor: pointer; padding: 0 0 0 6px; }
+  tbody tr:hover .kill { visibility: visible; }
+  .hot { color: var(--warn); }
+
+  /* ── terminal ── */
+  .term-wrap { display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--line); background: rgba(3,7,11,.9); }
+  .tabs { display: flex; border-bottom: 1px solid var(--line); }
+  .tab { padding: 7px 16px; color: var(--muted); border-right: 1px solid var(--line); cursor: pointer; }
+  .tab.active { color: var(--accent); background: var(--accent-faint); box-shadow: inset 0 -2px var(--accent); }
+  .tab.add { color: var(--accent-dim); }
+  .tabs .hint { margin-left: auto; padding: 7px 12px; color: var(--muted); }
+  .panes { flex: 1; display: grid; grid-template-rows: 1fr 1px 38%; min-height: 0; }
+  .divider { background: var(--line-hi); }
+  .pane { padding: 10px 14px; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; white-space: pre-wrap; word-break: break-all; }
+  .block { border-left: 2px solid var(--line); padding: 2px 0 6px 10px; margin-bottom: 6px; }
+  .block.ok { border-color: rgba(93,255,176,.5); }
+  .block.err { border-color: rgba(255,92,122,.6); }
+  .block .cmd { display: flex; justify-content: space-between; }
+  .block .meta { color: var(--muted); font-size: 11px; }
+  .prompt { color: var(--accent); }
+  .path { color: #8ff3ff; }
+  .git { color: var(--warn); }
+  .dim { color: var(--muted); }
+  .green { color: var(--ok); }
+  .red { color: var(--danger); }
+  .cursor { display: inline-block; width: 7px; height: 14px; background: var(--accent); vertical-align: -2px; animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .pane-label { color: var(--muted); font-size: 10.5px; letter-spacing: .15em; margin-bottom: auto; }
+
+  /* ── right rail ── */
+  .conn { display: grid; grid-template-columns: 1fr auto; gap: 1px 8px; }
+  .conn .app-name { color: var(--text); }
+  .conn .host { color: var(--muted); font-size: 11px; grid-column: 1 / -1; margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rate { display: flex; gap: 16px; margin-top: 6px; }
+  .rate b { font-weight: 400; }
+  .up { color: var(--warn); } .down { color: var(--accent); }
+  .battery { display: flex; align-items: center; gap: 10px; }
+  .cell { flex: 1; height: 14px; border: 1px solid var(--accent-dim); padding: 2px; position: relative; }
+  .cell::after { content: ""; position: absolute; right: -4px; top: 3px; width: 3px; height: 6px; background: var(--accent-dim); }
+  .cell div { height: 100%; background: var(--ok); }
+
+  /* ── bottom dock ── */
+  .dock { display: grid; grid-template-columns: 1fr 340px; gap: 8px; min-height: 0; }
+  .files { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px; }
+  .file { border: 1px solid transparent; padding: 6px 4px; text-align: center; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .file:hover, .file.sel { border-color: var(--line-hi); background: var(--accent-faint); }
+  .file svg { display: block; margin: 0 auto 4px; }
+  .file.mod { color: var(--warn); }
+  .file.new { color: var(--ok); }
+  .crumbs { color: var(--text); }
+  .gitline { display: flex; gap: 14px; }
+  .preview pre { margin: 0; font: 11px/1.5 var(--mono); color: var(--text); overflow: hidden; height: 108px; }
+  .preview .k { color: #ff9ad5; } .preview .s { color: var(--ok); } .preview .c { color: var(--muted); } .preview .f { color: var(--accent); }
+
+  /* ── command palette ── */
+  .overlay { position: fixed; inset: 0; background: rgba(2,5,8,.6); display: none; align-items: flex-start; justify-content: center; padding-top: 14vh; z-index: 10; }
+  .overlay.open { display: flex; }
+  .palette { width: min(560px, 92vw); border: 1px solid var(--line-hi); background: #071019; box-shadow: 0 0 40px rgba(62,230,255,.15); }
+  .palette input { width: 100%; background: transparent; border: 0; border-bottom: 1px solid var(--line); color: var(--text); font: 14px var(--mono); padding: 14px 16px; outline: none; }
+  .palette ul { list-style: none; margin: 0; padding: 6px 0; max-height: 300px; overflow: auto; }
+  .palette li { padding: 7px 16px; display: flex; justify-content: space-between; cursor: pointer; }
+  .palette li.sel, .palette li:hover { background: var(--accent-faint); color: var(--accent); }
+  .palette kbd { color: var(--muted); font: inherit; }
+
+  .tag { position: fixed; right: 14px; bottom: 10px; color: var(--muted); font-size: 10px; letter-spacing: .15em; z-index: 5; }
+
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+  @media (max-width: 1100px) {
+    main { grid-template-columns: 1fr; }
+    .rail { display: none; }
+    .dock { grid-template-columns: 1fr; }
+    .preview { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="lights"><i></i><i></i><i></i></div>
+    <span class="brand">NEODEX</span>
+    <span class="muted">macbook-pro · zsh · 3 sessions</span>
+    <div class="chips">
+      <span>NET <b id="chip-net">wifi · 192.168.1.24</b></span>
+      <span>PWR <b id="chip-bat">82%</b></span>
+      <button class="palette-btn" id="open-palette">⌘K  command</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- left rail -->
+    <div class="rail">
+      <section class="panel">
+        <div class="clock" id="clock">00:00:00</div>
+        <div class="date"><span id="date">—</span><span>up 4d 07h</span></div>
+      </section>
+
+      <section class="panel">
+        <h2>CPU · M3 PRO <span id="cpu-total">0%</span></h2>
+        <canvas id="cpu-chart" height="52"></canvas>
+        <div class="cores" id="cores"></div>
+        <div class="kv"><span class="muted">load</span><span id="load">1.82 1.64 1.51</span></div>
+        <div class="kv"><span class="muted">temp</span><span id="temp">48 °C</span></div>
+      </section>
+
+      <section class="panel">
+        <h2>MEMORY <span id="mem-label">21.4 / 36 GB</span></h2>
+        <div class="bar seg" id="mem-bar"><div style="width:42%"></div><div style="width:12%"></div><div style="width:6%"></div></div>
+        <div class="legend"><span><i></i>app</span><span><i style="background:#2b8fa3"></i>wired</span><span><i style="background:#1d4f5c"></i>compressed</span></div>
+        <div class="kv"><span class="muted">swap</span><span>0.8 / 2.0 GB</span></div>
+      </section>
+
+      <section class="panel grow">
+        <h2>PROCESSES <span id="proc-count">612</span></h2>
+        <table>
+          <thead><tr><th>pid</th><th>name</th><th>cpu%</th><th>mem</th></tr></thead>
+          <tbody id="procs"></tbody>
+        </table>
+      </section>
+    </div>
+
+    <!-- terminal -->
+    <div class="term-wrap">
+      <div class="tabs">
+        <div class="tab active">~/projects/neodex</div>
+        <div class="tab">api-server</div>
+        <div class="tab">ssh prod-1</div>
+        <div class="tab add">+</div>
+        <span class="hint">⌘D split · ⌘T new tab</span>
+      </div>
+      <div class="panes">
+        <div class="pane" id="pane-main"></div>
+        <div class="divider"></div>
+        <div class="pane" id="pane-log"><span class="pane-label">PANE 2 · npm run dev</span></div>
+      </div>
+    </div>
+
+    <!-- right rail -->
+    <div class="rail">
+      <section class="panel">
+        <h2>NETWORK · en0 <span id="net-total">—</span></h2>
+        <canvas id="net-chart" height="64"></canvas>
+        <div class="rate">
+          <span class="down">▼ <b id="net-down">0 KB/s</b></span>
+          <span class="up">▲ <b id="net-up">0 KB/s</b></span>
+        </div>
+      </section>
+
+      <section class="panel grow">
+        <h2>CONNECTIONS <span id="conn-count">38</span></h2>
+        <div class="conn" id="conns"></div>
+      </section>
+
+      <section class="panel">
+        <h2>DISK <span id="disk-io">R 12 MB/s · W 3 MB/s</span></h2>
+        <div class="kv"><span>Macintosh HD</span><span class="muted">612 / 994 GB</span></div>
+        <div class="bar"><div style="width:62%"></div></div>
+        <div class="kv"><span>Backup</span><span class="muted">1.2 / 4.0 TB</span></div>
+        <div class="bar"><div style="width:30%"></div></div>
+      </section>
+
+      <section class="panel">
+        <h2>BATTERY <span>on battery</span></h2>
+        <div class="battery"><div class="cell"><div id="bat-fill" style="width:82%"></div></div><span id="bat-pct">82%</span></div>
+        <div class="kv"><span class="muted">draw</span><span>11.4 W · 6h 20m left</span></div>
+        <div class="kv"><span class="muted">mode</span><span class="green">low-power visuals</span></div>
+      </section>
+    </div>
+  </main>
+
+  <!-- bottom dock -->
+  <div class="dock">
+    <section class="panel">
+      <h2>
+        <span class="crumbs">~/projects/neodex</span>
+        <span class="gitline"><span class="git">⎇ main</span><span class="muted">↑1 ↓0</span><span class="up">●3 modified</span><span class="green">+1 new</span></span>
+      </h2>
+      <div class="files" id="files"></div>
+    </section>
+    <section class="panel preview">
+      <h2>PREVIEW <span>src-tauri/src/stats.rs</span></h2>
+<pre><span class="c">// sampled in-process, pushed to the UI</span>
+<span class="k">pub fn</span> <span class="f">spawn_sampler</span>(app: AppHandle) {
+  <span class="k">let mut</span> sys = System::new()?;
+  <span class="k">loop</span> {
+    sys.<span class="f">refresh_cpu_usage</span>();
+    app.<span class="f">emit</span>(<span class="s">"stats"</span>, snapshot(&amp;sys));
+    sleep(<span class="k">if</span> focused { 1s } <span class="k">else</span> { 3s });
+  }
+}</pre>
+    </section>
+  </div>
+</div>
+
+<div class="overlay" id="overlay">
+  <div class="palette">
+    <input id="palette-input" placeholder="Type a command, process, file or theme…" autocomplete="off">
+    <ul id="palette-list"></ul>
+  </div>
+</div>
+
+<div class="tag">STATIC MOCKUP · SIMULATED DATA</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  // ── clock ──
+  const tick = () => {
+    const d = new Date();
+    $("clock").textContent = d.toLocaleTimeString([], { hour12: false });
+    $("date").textContent = d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric", year: "numeric" }).toUpperCase();
+  };
+  tick(); setInterval(tick, 1000);
+
+  // ── canvas helpers ──
+  function setupCanvas(c) {
+    const dpr = devicePixelRatio || 1;
+    const h = +(c.dataset.h ??= c.getAttribute("height")), w = c.clientWidth;
+    c.width = w * dpr; c.height = h * dpr; c.style.height = h + "px";
+    const ctx = c.getContext("2d"); ctx.scale(dpr, dpr);
+    return { ctx, w, h };
+  }
+  function drawSeries(cv, series, max) {
+    const { ctx, w, h } = cv;
+    ctx.clearRect(0, 0, w, h);
+    ctx.strokeStyle = "rgba(62,230,255,.10)"; ctx.lineWidth = 1;
+    for (let y = 0; y <= 4; y++) { ctx.beginPath(); ctx.moveTo(0, (h / 4) * y + .5); ctx.lineTo(w, (h / 4) * y + .5); ctx.stroke(); }
+    for (const s of series) {
+      const step = w / (s.data.length - 1);
+      ctx.beginPath();
+      s.data.forEach((v, i) => { const x = i * step, y = h - (v / max) * (h - 2) - 1; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+      ctx.strokeStyle = s.color; ctx.lineWidth = 1.4; ctx.stroke();
+      if (s.fill) { ctx.lineTo(w, h); ctx.lineTo(0, h); ctx.closePath(); ctx.fillStyle = s.fill; ctx.fill(); }
+    }
+  }
+
+  // ── CPU ──
+  const N = 60, CORES = 12;
+  const coresEl = $("cores");
+  for (let i = 0; i < CORES; i++) coresEl.insertAdjacentHTML("beforeend", '<div class="core"><div></div></div>');
+  const coreBars = [...coresEl.querySelectorAll(".core div")];
+  const cpuHist = Array.from({ length: N }, () => rand(8, 25));
+  let cpuCv = setupCanvas($("cpu-chart"));
+
+  // ── network ──
+  const down = Array.from({ length: N }, () => rand(50, 400));
+  const up = Array.from({ length: N }, () => rand(10, 80));
+  let netCv = setupCanvas($("net-chart"));
+  addEventListener("resize", () => { cpuCv = setupCanvas($("cpu-chart")); netCv = setupCanvas($("net-chart")); render(); });
+
+  // ── processes ──
+  const procs = [
+    { pid: 812, name: "WindowServer", cpu: 14, mem: "612M" },
+    { pid: 23110, name: "node (vite)", cpu: 9, mem: "288M" },
+    { pid: 4410, name: "neodex", cpu: 1.2, mem: "74M" },
+    { pid: 1931, name: "Safari", cpu: 6, mem: "1.1G" },
+    { pid: 23188, name: "cargo", cpu: 32, mem: "540M" },
+    { pid: 640, name: "kernel_task", cpu: 4, mem: "2.0G" },
+    { pid: 2207, name: "Docker", cpu: 3, mem: "1.6G" },
+    { pid: 3011, name: "Spotify", cpu: 2, mem: "410M" },
+    { pid: 977, name: "mds_stores", cpu: 1, mem: "120M" },
+  ];
+  function renderProcs() {
+    procs.forEach((p) => (p.cpu = Math.max(0.1, p.cpu + rand(-3, 3))));
+    procs.sort((a, b) => b.cpu - a.cpu);
+    $("procs").innerHTML = procs.map((p) =>
+      `<tr><td class="muted">${p.pid}</td><td>${p.name}</td><td class="${p.cpu > 25 ? "hot" : ""}">${p.cpu.toFixed(1)}</td><td>${p.mem}<button class="kill" title="kill ${p.pid}">✕</button></td></tr>`
+    ).join("");
+  }
+
+  // ── connections ──
+  const conns = [
+    ["Safari", "github.com:443", "1.2 MB/s"],
+    ["Spotify", "audio-fa.scdn.co:443", "320 KB/s"],
+    ["node (vite)", "localhost:1420", "4 KB/s"],
+    ["ssh", "prod-1.internal:22", "2 KB/s"],
+    ["Docker", "registry-1.docker.io:443", "0 B/s"],
+    ["Slack", "wss-primary.slack.com:443", "1 KB/s"],
+    ["cargo", "index.crates.io:443", "88 KB/s"],
+  ];
+  $("conns").innerHTML = conns.map(([a, h, r]) => `<span class="app-name">${a}</span><span class="muted">${r}</span><span class="host">→ ${h}</span>`).join("");
+
+  // ── files ──
+  const icon = (dir) => dir
+    ? '<svg width="26" height="20" viewBox="0 0 26 20"><path d="M1 3h9l2 2h13v14H1z" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>'
+    : '<svg width="18" height="22" viewBox="0 0 18 22"><path d="M1 1h11l5 5v15H1z M12 1v5h5" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>';
+  const files = [
+    ["src", 1], ["src-tauri", 1, "mod"], ["mockup", 1, "new"], ["node_modules", 1], ["dist", 1],
+    ["PLAN.md", 0, "mod"], ["package.json", 0], ["vite.config.ts", 0], ["tsconfig.json", 0], ["index.html", 0], ["stats.rs", 0, "mod sel"],
+  ];
+  $("files").innerHTML = files.map(([n, d, c = ""]) => `<div class="file ${c}" style="color:${d ? "var(--accent)" : ""}">${icon(d)}${n}</div>`).join("");
+
+  // ── terminal (simulated) ──
+  const pane = $("pane-main");
+  const blocks = [
+    { cmd: "git status --short", out: '<span class="up"> M</span> PLAN.md\n<span class="up"> M</span> src-tauri/src/stats.rs\n<span class="green">??</span> mockup/', ok: true, t: "0.02s" },
+    { cmd: "cargo check", out: '<span class="green">    Finished</span> `dev` profile [unoptimized + debuginfo] in 1.11s', ok: true, t: "1.4s" },
+    { cmd: "npm run tauri dev", out: '<span class="dim">     Running</span> BeforeDevCommand (`npm run dev`)\n<span class="green">     VITE ready</span> in 212 ms  ➜  http://localhost:1420/', ok: true, t: "running" },
+  ];
+  const promptHTML = '<span class="prompt">❯</span> <span class="path">~/projects/neodex</span> <span class="git">main*</span> ';
+  pane.innerHTML = blocks.map((b) =>
+    `<div class="block ${b.ok ? "ok" : "err"}"><div class="cmd"><span>${promptHTML}${b.cmd}</span><span class="meta">${b.ok ? "✓" : "✗"} ${b.t}</span></div>${b.out}</div>`
+  ).join("") + `<div id="live">${promptHTML}<span id="typed"></span><span class="cursor"></span></div>`;
+
+  const toType = ["neodex --layout ops", "htop", "ls -la src/lib"];
+  let ti = 0, ci = 0;
+  function typeLoop() {
+    const s = toType[ti];
+    if (ci <= s.length) { $("typed").textContent = s.slice(0, ci++); setTimeout(typeLoop, 90 + Math.random() * 80); }
+    else setTimeout(() => { ci = 0; ti = (ti + 1) % toType.length; typeLoop(); }, 1800);
+  }
+  reduced ? ($("typed").textContent = toType[0]) : typeLoop();
+
+  const log = $("pane-log");
+  const logLines = [
+    '<span class="dim">10:42:01</span> <span class="green">[vite]</span> hmr update /src/lib/SystemPanel.svelte',
+    '<span class="dim">10:42:03</span> <span class="green">[tauri]</span> stats sampler: 1 Hz (window focused)',
+    '<span class="dim">10:42:07</span> <span class="green">[vite]</span> page reload src/App.svelte',
+    '<span class="dim">10:42:09</span> <span class="up">[warn]</span> pty-2 resized 132x41',
+    '<span class="dim">10:42:12</span> <span class="green">[tauri]</span> pty-3 spawned /bin/zsh -l',
+    '<span class="dim">10:42:15</span> <span class="red">[error]</span> GET /api/health 503 (retrying)',
+    '<span class="dim">10:42:16</span> <span class="green">[ok]</span> GET /api/health 200 4ms',
+  ];
+  let li = 0;
+  function pushLog() {
+    log.insertAdjacentHTML("beforeend", `<div>${logLines[li++ % logLines.length]}</div>`);
+    while (log.children.length > 9) log.children[1].remove();
+  }
+  for (let i = 0; i < 6; i++) pushLog();
+
+  // ── main update loop (1 Hz, like the real sampler) ──
+  function render() {
+    drawSeries(cpuCv, [{ data: cpuHist, color: "#3ee6ff", fill: "rgba(62,230,255,.10)" }], 100);
+    drawSeries(netCv, [
+      { data: down, color: "#3ee6ff", fill: "rgba(62,230,255,.08)" },
+      { data: up, color: "#ffb347" },
+    ], 1500);
+  }
+  function step() {
+    cpuHist.push(Math.min(100, Math.max(3, cpuHist[cpuHist.length - 1] + rand(-8, 8)))); cpuHist.shift();
+    const total = cpuHist[cpuHist.length - 1];
+    $("cpu-total").textContent = total.toFixed(0) + "%";
+    coreBars.forEach((b, i) => (b.style.height = Math.min(100, Math.max(2, total + rand(-20, 30) - (i > 5 ? 15 : 0))) + "%"));
+    $("temp").textContent = (44 + total * 0.25).toFixed(0) + " °C";
+
+    const d = Math.max(10, down[N - 1] + rand(-150, 160)), u = Math.max(2, up[N - 1] + rand(-30, 30));
+    down.push(d); down.shift(); up.push(u); up.shift();
+    $("net-down").textContent = d.toFixed(0) + " KB/s";
+    $("net-up").textContent = u.toFixed(0) + " KB/s";
+    $("net-total").textContent = "12.4 GB today";
+
+    renderProcs();
+    if (Math.random() < .6) pushLog();
+    render();
+  }
+  step(); setInterval(step, 1000);
+
+  // ── command palette (⌘K) ──
+  const actions = [
+    ["New tab", "⌘T"], ["Split pane vertically", "⌘D"], ["Split pane horizontally", "⇧⌘D"],
+    ["Kill process…", "⌘⌫"], ["Switch theme: Tron", ""], ["Switch theme: Amber CRT", ""], ["Switch theme: Minimal", ""],
+    ["Layout: Ops (status wall)", ""], ["Layout: Focus (terminal only)", "⌘\\"], ["Toggle on-screen keyboard", ""],
+    ["Open config.toml", "⌘,"], ["Reveal current directory in Finder", "⌥⌘R"],
+  ];
+  const ov = $("overlay"), input = $("palette-input"), list = $("palette-list");
+  let sel = 0, shown = actions;
+  function drawList() {
+    list.innerHTML = shown.map(([a, k], i) => `<li class="${i === sel ? "sel" : ""}"><span>${a}</span><kbd>${k}</kbd></li>`).join("");
+  }
+  function openPalette() { ov.classList.add("open"); input.value = ""; shown = actions; sel = 0; drawList(); input.focus(); }
+  function closePalette() { ov.classList.remove("open"); }
+  $("open-palette").onclick = openPalette;
+  ov.onclick = (e) => e.target === ov && closePalette();
+  input.oninput = () => { const q = input.value.toLowerCase(); shown = actions.filter(([a]) => a.toLowerCase().includes(q)); sel = 0; drawList(); };
+  addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); ov.classList.contains("open") ? closePalette() : openPalette(); }
+    if (!ov.classList.contains("open")) return;
+    if (e.key === "Escape") closePalette();
+    if (e.key === "ArrowDown") { sel = Math.min(shown.length - 1, sel + 1); drawList(); e.preventDefault(); }
+    if (e.key === "ArrowUp") { sel = Math.max(0, sel - 1); drawList(); e.preventDefault(); }
+    if (e.key === "Enter") closePalette();
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,62 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "undersized-ui-text",
+        "value": "*",
+        "files": [
+          "mockup/index.html"
+        ],
+        "createdAt": "2026-11-26T21:24:55.682Z",
+        "reason": "Claude: mockup/index.html is the superseded static concept demo from before the app existed; not shipped"
+      },
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          "mockup/index.html"
+        ],
+        "createdAt": "2026-11-26T21:24:55.694Z",
+        "reason": "Claude: mockup/index.html is the superseded static concept demo from before the app existed; not shipped"
+      },
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "mockup/index.html"
+        ],
+        "createdAt": "2026-11-26T21:24:55.704Z",
+        "reason": "Claude: mockup/index.html is the superseded static concept demo from before the app existed; not shipped"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "mockup/index.html"
+        ],
+        "createdAt": "2026-11-26T21:24:55.715Z",
+        "reason": "Claude: mockup/index.html is the superseded static concept demo from before the app existed; not shipped"
+      },
+      {
+        "rule": "repeating-stripes-gradient",
+        "value": "*",
+        "files": [
+          "mockup/index.html"
+        ],
+        "createdAt": "2026-11-26T21:24:55.726Z",
+        "reason": "Claude: mockup/index.html is the superseded static concept demo from before the app existed; not shipped"
+      },
+      {
+        "rule": "codex-grid-background",
+        "value": "*",
+        "files": [
+          "mockup/index.html"
+        ],
+        "createdAt": "2026-11-26T21:24:55.735Z",
+        "reason": "Claude: mockup/index.html is the superseded static concept demo from before the app existed; not shipped"
+      }
+    ]
+  }
+}
