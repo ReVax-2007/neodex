@@ -7,6 +7,8 @@ npm install
 npm run tauri dev      # the app with hot reload
 npm run build:app      # release bundle: src-tauri/target/release/bundle/macos/neoDEX.app
 npm run check          # svelte-check (types and accessibility)
+npm test               # unit tests (vitest, tests/)
+npm run build:dmg      # a DMG to install neoDEX in /Applications
 npm run preview:ui     # the UI in a browser with a fake backend (see below)
 npm run install:cli    # link neodex / neo into ~/.local/bin, install zsh completion
 ```
@@ -26,11 +28,18 @@ cargo test --lib about -- --ignored --nocapture              # the This Mac pane
 
 The `tasks` round-trip test is also ignored. Run it with `HOME` pointing at a temporary folder that holds a seeded Get It Done database, never your real one.
 
+## CI
+
+`.github/workflows/ci.yml` runs on GitHub Actions:
+
+- **ui** (Linux, every push): `npm run check`, `npm test`, the web build, and a syntax check of the shell scripts.
+- **core** (macOS, pull requests and manual runs only): `cargo test --lib`. macOS runners use a private repo's free minutes ten times as fast, so it doesn't run on every push.
+
 ## Browser preview
 
 `preview.html` runs the real UI against a fake backend (`src/preview/`).
 
-- **What's faked:** shells that understand `cd`, `ls`, `sleep N`, `bell` and `notify`, plus stats, network, Claude usage, tasks, files, battery and folder apps.
+- **What's faked:** shells that understand `cd`, `ls`, `sleep N`, `bell`, `notify`, `echo`, `seq N` and `false` (and send the same OSC 7 / 133 marks as the zsh integration), plus stats, network, Claude usage, tasks, files, battery and folder apps.
 - **When to use it:** quick UI work, and checking layouts at a fixed size without rebuilding the app.
 
 ```bash
@@ -46,7 +55,9 @@ URL parameters:
 | `?file=md` / `code` / `image` / a path | Open a file tab |
 | `?empty=1` | Empty states (no tasks, no data yet) |
 | `?error=1` | Error states |
+| `?ratelimit=1` | Claude usage rate limited: stale numbers and the next try time |
 | `?approval=1` | Show a Claude Code permission popup |
+| `?configerror=1` | A config file with a mistake (the warning at the top) |
 | `?quit=1` | With `?file=`: edit the file, then press ⌘Q to see the unsaved-changes prompt |
 
 Below 1250 px wide the right rail hides, so use a wider window to see it.
@@ -57,6 +68,8 @@ Below 1250 px wide the right rail hides, so use a wider window to see it.
 bin/neodex           the launcher and control command (also installed as `neo`)
 bin/_neodex          zsh completion
 scripts/             install-cli.sh
+tests/               unit tests and fixtures (vitest)
+.github/workflows/   CI
 src/                 Svelte UI (see docs/architecture.md)
 src/preview/         fake backend for the browser preview
 src-tauri/           Rust core, Tauri config, icons, capabilities

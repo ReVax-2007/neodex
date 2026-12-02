@@ -27,13 +27,22 @@
   // Backend errors are terse and sometimes raw; lead with what failed and how it recovers.
   // The poller re-reads the credentials and retries on every cycle, so "retries automatically" holds.
   function problem(err: string): string {
+    if (usage?.retryAt) {
+      const ms = usage.retryAt - now;
+      const at = new Date(usage.retryAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      return ms > 0 ? `${err}. Next try at ${at} (in ${span(ms)}).` : `${err}. Trying again now…`;
+    }
     if (err.startsWith("Network error")) return "Can't reach Anthropic. Check the connection; neoDEX retries automatically.";
     if (/not signed in|credentials/i.test(err)) return `${err}. Sign in to Claude Code; neoDEX picks it up on the next check.`;
     if (/refresh it|retrying/i.test(err)) return `${err}.`;
     return `${err}. neoDEX retries automatically.`;
   }
+  const span = (ms: number) => {
+    const m = Math.max(1, Math.round(ms / 60_000));
+    return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
+  };
   const level = (p: number) => (p >= 90 ? "danger" : p >= 75 ? "warn" : "");
-  const ago = $derived(usage?.updatedAt ? Math.max(0, Math.round((now - usage.updatedAt) / 60_000)) : null);
+  const ago = $derived(usage?.updatedAt ? Math.max(0, now - usage.updatedAt) : null);
 </script>
 
 <section class="panel">
@@ -44,7 +53,11 @@
     {#each usage.limits as l (l.key)}
       <div class="limit">
         <div class="row"><span>{l.label}</span><span class="pct {level(l.percent)}">{l.percent.toFixed(0)}%</span></div>
-        <div class="bar {level(l.percent)}"><div style:width="{Math.min(100, l.percent)}%"></div></div>
+        <div class="bar {level(l.percent)}" role="meter" aria-label={l.label} aria-valuemin={0} aria-valuemax={100}
+          aria-valuenow={Math.round(Math.min(100, l.percent))}
+          aria-valuetext="{l.percent.toFixed(0)}% used{l.resetsAt ? `, ${resetsIn(l.resetsAt)}` : ''}{usage.error && ago !== null ? `, as of ${span(ago)} ago` : ''}">
+          <div style:width="{Math.min(100, l.percent)}%"></div>
+        </div>
         <small>{resetsIn(l.resetsAt)}</small>
       </div>
     {/each}
@@ -55,7 +68,11 @@
           <span class="pct">{usage.extra.enabled ? (usage.extra.percent != null ? usage.extra.percent.toFixed(0) + "%" : "on") : "off"}</span>
         </div>
         {#if usage.extra.enabled && usage.extra.monthlyLimit}
-          <div class="bar"><div style:width="{Math.min(100, usage.extra.percent ?? 0)}%"></div></div>
+          <div class="bar" role="meter" aria-label="Extra usage" aria-valuemin={0} aria-valuemax={100}
+            aria-valuenow={Math.round(Math.min(100, usage.extra.percent ?? 0))}
+            aria-valuetext="{(usage.extra.percent ?? 0).toFixed(0)}% used, {usage.extra.usedCredits ?? 0} of {usage.extra.monthlyLimit} credits this month">
+            <div style:width="{Math.min(100, usage.extra.percent ?? 0)}%"></div>
+          </div>
           <small>{usage.extra.usedCredits ?? 0} of {usage.extra.monthlyLimit} credits this month</small>
         {/if}
       </div>
@@ -63,7 +80,7 @@
     {#if !usage.limits.length && !usage.error}<p class="muted">No limits reported for this account.</p>{/if}
     {#if usage.error}<p class="err" title={usage.error}>{problem(usage.error)}</p>{/if}
     {#if ago !== null}
-      <p class="foot">{usage.error ? "Showing numbers from" : "Updated"} {ago === 0 ? "just now" : `${ago}m ago`}</p>
+      <p class="foot">{usage.error ? "Showing numbers from" : "Updated"} {ago < 30_000 ? "just now" : `${span(ago)} ago`}</p>
     {/if}
   {/if}
 </section>

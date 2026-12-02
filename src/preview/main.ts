@@ -8,6 +8,7 @@
  *   ?tab=tasks       start on the TASKS tab (Get It Done tasks)
  *   ?empty=1         terminal and file panel start in an empty folder
  *   ?error=1         Claude usage error (stale numbers) and the network offline
+ *   ?ratelimit=1     Claude usage rate limited (stale numbers, next try time)
  */
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { createBackend } from "./backend";
@@ -15,7 +16,7 @@ import { PROJECT } from "./fixtures";
 
 const q = new URLSearchParams(location.search);
 const flag = (k: string) => q.has(k) && q.get(k) !== "0";
-const backend = createBackend({ empty: flag("empty"), error: flag("error"), approval: flag("approval") });
+const backend = createBackend({ empty: flag("empty"), error: flag("error"), approval: flag("approval"), rateLimit: flag("ratelimit"), configError: flag("configerror") });
 
 mockWindows("main");
 mockIPC((cmd, args) => backend.handle(cmd, args as Record<string, any>), { shouldMockEvents: true });

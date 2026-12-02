@@ -43,7 +43,7 @@
 
 <section class="panel">
   <div class="title">Network traffic <b class="legend"><i class="down"></i>down <i class="up"></i>up</b></div>
-  <LineChart max={peak} height={90} series={[
+  <LineChart max={peak} height={90} label={rx.length ? `Network traffic, ${rate(rx.at(-1)!)} down, ${rate(tx.at(-1)!)} up` : "Network traffic, no data yet"} series={[
     { data: rx, fill: true },
     { data: tx, color: ui.theme.warn },
   ]} />

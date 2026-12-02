@@ -4,7 +4,8 @@
   import { ui } from "./state.svelte";
 
   interface Series { data: number[]; color?: string; width?: number; fill?: boolean }
-  let { series, max, height = 46 }: { series: Series[]; max: number; height?: number } = $props();
+  /** `label` describes the chart's current values for screen readers; without one it's hidden from them. */
+  let { series, max, height = 46, label }: { series: Series[]; max: number; height?: number; label?: string } = $props();
 
   let canvas: HTMLCanvasElement;
   let width = $state(0);
@@ -41,7 +42,7 @@
   });
 </script>
 
-<div bind:clientWidth={width}><canvas bind:this={canvas} style:height="{height}px" style:width="100%"></canvas></div>
+<div bind:clientWidth={width}><canvas bind:this={canvas} style:height="{height}px" style:width="100%" role={label ? "img" : undefined} aria-label={label} aria-hidden={label ? undefined : "true"}></canvas></div>
 
 <style>
   canvas { display: block; }

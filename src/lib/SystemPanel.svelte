@@ -2,9 +2,11 @@
   import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
-  import type { Snapshot, SystemInfo } from "./stats";
-  import { duration } from "./format";
+  import type { Proc, ProcMatch, Snapshot, SystemInfo } from "./stats";
+  import { bytes, duration } from "./format";
   import LineChart from "./LineChart.svelte";
+  import ProcessMenu from "./ProcessMenu.svelte";
+  import { isShown } from "./config.svelte";
 
   const HISTORY = 50;
   const DOTS = 40 * 6;
@@ -16,7 +18,11 @@
   const RESORT_EVERY = 3;
   const ema = (prev: number | undefined, next: number) => (prev === undefined ? next : prev + SMOOTH * (next - prev));
 
-  interface Row { pid: number; name: string; cpu: number; memPct: number }
+  interface Row { pid: number; name: string; cpu: number; mem: number; memPct: number; user?: string | null }
+  type SortKey = "cpu" | "mem";
+  const SORT_STORE = "neodex.procSort";
+  const readSort = (): SortKey => { try { return localStorage.getItem(SORT_STORE) === "mem" ? "mem" : "cpu"; } catch { return "cpu"; } };
+  const byKey = (k: SortKey) => (a: Row, b: Row) => (k === "mem" ? b.mem - a.mem : b.cpu - a.cpu);
 
   let info = $state<SystemInfo | null>(null);
   let snap = $state<Snapshot | null>(null);
@@ -26,6 +32,20 @@
   let now = $state(new Date());
   const cpuEma = new Map<number, number>();
   let samples = 0;
+  let sortBy = $state<SortKey>(readSort());
+
+  function setSort(k: SortKey) {
+    if (k === sortBy) return;
+    sortBy = k;
+    try { localStorage.setItem(SORT_STORE, k); } catch { /* not persisted */ }
+    if (snap) resort(snap);
+  }
+
+  /** The top list for the current sort, from a snapshot, with smoothed CPU. */
+  function resort(s: Snapshot) {
+    const src = sortBy === "mem" ? (s.topMem ?? s.top) : s.top;
+    rows = src.map((p) => ({ pid: p.pid, name: p.name, cpu: cpuEma.get(p.pid) ?? p.cpu, mem: p.mem, memPct: p.memPct })).sort(byKey(sortBy));
+  }
 
   function update(s: Snapshot) {
     snap = s;
@@ -34,18 +54,97 @@
     const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
     groupHist = [cores.slice(0, half), cores.slice(half)].map((g, i) => [...(groupHist[i] ?? []).slice(-(HISTORY - 1)), avg(g)]);
 
-    const seen = new Set<number>();
-    for (const p of s.top) { cpuEma.set(p.pid, ema(cpuEma.get(p.pid), p.cpu)); seen.add(p.pid); }
-    for (const pid of cpuEma.keys()) if (!seen.has(pid)) cpuEma.set(pid, ema(cpuEma.get(pid), 0));
-    const byPid = new Map(s.top.map((p) => [p.pid, p]));
+    const byPid = new Map<number, Proc>([...s.top, ...(s.topMem ?? [])].map((p) => [p.pid, p]));
+    for (const p of byPid.values()) cpuEma.set(p.pid, ema(cpuEma.get(p.pid), p.cpu));
+    for (const pid of cpuEma.keys()) if (!byPid.has(pid)) cpuEma.set(pid, ema(cpuEma.get(pid), 0));
     if (samples++ % RESORT_EVERY === 0 || rows.length === 0) {
-      rows = s.top
-        .map((p) => ({ pid: p.pid, name: p.name, cpu: cpuEma.get(p.pid) ?? p.cpu, memPct: p.memPct }))
-        .sort((a, b) => b.cpu - a.cpu);
+      resort(s);
       for (const pid of cpuEma.keys()) if (!byPid.has(pid) && (cpuEma.get(pid) ?? 0) < 0.5) cpuEma.delete(pid);
     } else {
-      rows = rows.map((r) => ({ ...r, cpu: cpuEma.get(r.pid) ?? r.cpu, memPct: byPid.get(r.pid)?.memPct ?? r.memPct }));
+      rows = rows.map((r) => {
+        const p = byPid.get(r.pid);
+        return { ...r, cpu: cpuEma.get(r.pid) ?? r.cpu, mem: p?.mem ?? r.mem, memPct: p?.memPct ?? r.memPct };
+      });
     }
+  }
+
+  // ── Filter: matches across every process, refreshed while the filter is set ──
+  let filter = $state("");
+  let matches = $state<ProcMatch[] | null>(null);
+  let filterInput = $state<HTMLInputElement>();
+  let tbody = $state<HTMLTableSectionElement>();
+  let matchSeq = 0;
+
+  async function refreshMatches() {
+    const query = filter.trim();
+    const seq = ++matchSeq;
+    try {
+      const r = await invoke<ProcMatch[]>("find_processes", { query, sort: sortBy });
+      if (seq === matchSeq && filter.trim()) matches = r;
+    } catch { /* keep the last matches */ }
+  }
+
+  $effect(() => {
+    const active = filter.trim() !== "";
+    void sortBy; // re-query when the sort changes
+    if (!active) { matchSeq++; matches = null; return; }
+    const first = setTimeout(refreshMatches, 120);
+    const every = setInterval(refreshMatches, 2000);
+    return () => { clearTimeout(first); clearInterval(every); };
+  });
+
+  const shown = $derived<Row[]>(matches ?? rows);
+
+  // ── Row actions ──
+  let menuFor = $state<{ proc: Row; at: { x: number; y: number } } | null>(null);
+  let notice = $state("");
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function openMenu(p: Row, row: HTMLElement, e?: MouseEvent) {
+    const r = row.getBoundingClientRect();
+    menuFor = { proc: p, at: e && e.detail > 0 ? { x: e.clientX, y: e.clientY } : { x: r.left + 24, y: r.bottom } };
+  }
+  /** Close the menu and put focus back on its row (or a neighbour when that process is gone). */
+  function closeMenu(gone = false) {
+    const pid = menuFor?.proc.pid;
+    menuFor = null;
+    const row = tbody?.querySelector(`tr[data-pid="${pid}"]`) as HTMLElement | null;
+    const next = gone ? ((row?.nextElementSibling ?? row?.previousElementSibling) as HTMLElement | null) : row;
+    if (gone) {
+      rows = rows.filter((r) => r.pid !== pid);
+      if (matches) matches = matches.filter((r) => r.pid !== pid);
+    }
+    queueMicrotask(() => {
+      const target = next?.isConnected ? next : (tbody?.querySelector("tr") as HTMLElement | null);
+      (target ?? filterInput)?.focus();
+    });
+  }
+  function done(msg: string, gone = false) {
+    closeMenu(gone);
+    notice = msg;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => (notice = ""), 4000);
+    if (filter.trim()) setTimeout(refreshMatches, 500);
+  }
+
+  function rowKey(e: KeyboardEvent, p: Row) {
+    const row = e.currentTarget as HTMLElement;
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openMenu(p, row); }
+    else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const next = (e.key === "ArrowDown" ? row.nextElementSibling : row.previousElementSibling) as HTMLElement | null;
+      if (next) next.focus(); else if (e.key === "ArrowUp") filterInput?.focus();
+    } else if (e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      (tbody?.querySelector(e.key === "Home" ? "tr:first-child" : "tr:last-child") as HTMLElement | null)?.focus();
+    }
+  }
+  function tableKey(e: KeyboardEvent) {
+    if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); filterInput?.focus(); filterInput?.select(); }
+  }
+  function filterKey(e: KeyboardEvent) {
+    if (e.key === "Escape") { e.preventDefault(); if (filter) filter = ""; else filterInput?.blur(); }
+    else if (e.key === "ArrowDown" || e.key === "Enter") { e.preventDefault(); (tbody?.querySelector("tr") as HTMLElement | null)?.focus(); }
   }
 
   onMount(() => {
@@ -101,7 +200,7 @@
   {#each groups as g (g!.label)}
     <div class="cpu-row">
       <div class="cpu-label"><span>Cores {g!.label}</span><small>avg {g!.avg.toFixed(0)}%</small></div>
-      <div class="cpu-graph"><LineChart series={g!.series} max={100} height={40} /></div>
+      <div class="cpu-graph"><LineChart series={g!.series} max={100} height={40} label="CPU cores {g!.label}, average {g!.avg.toFixed(0)}% busy" /></div>
     </div>
   {/each}
   <div class="cells">
@@ -119,23 +218,32 @@
 
 <section class="panel">
   <div class="title">Memory <b>{snap ? `using ${(snap.memUsed / GIB).toFixed(1)} out of ${(snap.memTotal / GIB).toFixed(1)} GiB` : ""}</b></div>
-  <div class="dots">
+  <div class="dots" role="meter" aria-label="Memory" aria-valuemin={0} aria-valuemax={100}
+    aria-valuenow={snap ? Math.round((snap.memUsed / snap.memTotal) * 100) : 0}
+    aria-valuetext={snap ? `${(snap.memUsed / GIB).toFixed(1)} of ${(snap.memTotal / GIB).toFixed(1)} GiB used` : "no data yet"}>
     {#each { length: DOTS } as _, i (i)}<i class:on={i < memUsedDots}></i>{/each}
   </div>
   <div class="swap">
     <small>SWAP</small>
-    <div class="bar"><div style:width="{snap && snap.swapTotal ? (snap.swapUsed / snap.swapTotal) * 100 : 0}%"></div></div>
+    <div class="bar" role="meter" aria-label="Swap" aria-valuemin={0} aria-valuemax={100}
+      aria-valuenow={snap && snap.swapTotal ? Math.round((snap.swapUsed / snap.swapTotal) * 100) : 0}
+      aria-valuetext={snap ? `${(snap.swapUsed / GIB).toFixed(1)} of ${(snap.swapTotal / GIB).toFixed(1)} GiB used` : "no data yet"}>
+      <div style:width="{snap && snap.swapTotal ? (snap.swapUsed / snap.swapTotal) * 100 : 0}%"></div>
+    </div>
     <small>{snap ? (snap.swapUsed / GIB).toFixed(1) : "-"} GiB</small>
   </div>
 </section>
 
-{#if batt || snap?.power.devices.length}
+{#if isShown("battery") && (batt || snap?.power.devices.length)}
   <section class="panel">
     <div class="title">{batt ? "Battery" : "Accessories"} <b>{batt ? [STATE[batt.state], snap?.power.lowPowerMode && "Low Power Mode"].filter(Boolean).join(" · ") : ""}</b></div>
     {#if batt}
       <div class="batt">
         <span class="pct {battLevel}">{batt.percent}<small>%</small></span>
-        <div class="bar {battLevel}" class:charging={batt.state === "charging"}><div style:width="{batt.percent}%"></div></div>
+        <div class="bar {battLevel}" class:charging={batt.state === "charging"} role="meter" aria-label="Battery" aria-valuemin={0} aria-valuemax={100}
+          aria-valuenow={batt.percent} aria-valuetext={[`${batt.percent}%`, STATE[batt.state].toLowerCase(), timeLeft].filter(Boolean).join(", ")}>
+          <div style:width="{batt.percent}%"></div>
+        </div>
         <small class="left">{timeLeft}</small>
       </div>
       <div class="cells">
@@ -152,27 +260,76 @@
     {#each snap?.power.devices ?? [] as d (d.name)}
       <div class="device">
         <span>{d.name}</span>
-        <div class="bar {devLevel(d.percent)}"><div style:width="{d.percent}%"></div></div>
+        <div class="bar {devLevel(d.percent)}" role="meter" aria-label="{d.name} battery" aria-valuemin={0} aria-valuemax={100} aria-valuenow={d.percent} aria-valuetext="{d.percent}%">
+          <div style:width="{d.percent}%"></div>
+        </div>
         <small class={devLevel(d.percent)}>{d.percent}%</small>
       </div>
     {/each}
   </section>
 {/if}
 
-<section class="panel grow">
-  <div class="title">Top processes <b>by CPU</b></div>
-  <table>
-    <thead><tr><th class="pid">PID</th><th class="name">Name</th><th>CPU</th><th>Mem</th></tr></thead>
-    <tbody>
-      {#each rows as p (p.pid)}
-        <tr><td class="pid">{p.pid}</td><td class="name">{p.name}</td><td>{p.cpu.toFixed(0)}%</td><td>{p.memPct.toFixed(1)}%</td></tr>
-      {/each}
-    </tbody>
-  </table>
+{#if isShown("processes")}
+<section class="panel grow procs">
+  <div class="title">
+    {filter.trim() ? "Processes" : "Top processes"}
+    <b>{filter.trim() ? (matches ? `${matches.length}${matches.length === 30 ? "+" : ""} matching` : "searching…") : `by ${sortBy === "mem" ? "memory" : "CPU"}`}</b>
+  </div>
+  <input class="filter" type="search" bind:this={filterInput} bind:value={filter} onkeydown={filterKey}
+    placeholder="Filter by name   /" aria-label="Filter processes by name" spellcheck="false" autocomplete="off" />
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="scroll" onkeydown={tableKey}>
+    <table aria-label="Processes, sorted by {sortBy === 'mem' ? 'memory' : 'CPU'}. Enter on a row for actions, slash to filter.">
+      <thead><tr>
+        <th class="pid" scope="col">PID</th><th class="name" scope="col">Name</th>
+        <th scope="col" aria-sort={sortBy === "cpu" ? "descending" : "none"}>
+          <button class="sort" class:on={sortBy === "cpu"} onclick={() => setSort("cpu")} title="Sort by CPU">CPU</button>
+        </th>
+        <th scope="col" aria-sort={sortBy === "mem" ? "descending" : "none"}>
+          <button class="sort" class:on={sortBy === "mem"} onclick={() => setSort("mem")} title="Sort by memory">Mem</button>
+        </th>
+      </tr></thead>
+      <tbody bind:this={tbody}>
+        {#each shown as p (p.pid)}
+          <tr tabindex="0" data-pid={p.pid} class:open={menuFor?.proc.pid === p.pid}
+            title="{p.name} · {bytes(p.mem)}{p.user ? ` · ${p.user}` : ''}"
+            onclick={(e) => openMenu(p, e.currentTarget, e)} onkeydown={(e) => rowKey(e, p)}>
+            <td class="pid">{p.pid}</td><td class="name">{p.name}</td><td>{p.cpu.toFixed(0)}%</td><td>{p.memPct.toFixed(1)}%</td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+    {#if matches && !matches.length}<p class="none">No process name contains “{filter.trim()}”.</p>{/if}
+  </div>
+  <p class="notice" role="status">{notice}</p>
 </section>
+{/if}
+
+{#if menuFor}
+  {#key menuFor.proc.pid}
+    <ProcessMenu proc={menuFor.proc} at={menuFor.at} onclose={() => closeMenu()} ondone={done} />
+  {/key}
+{/if}
 
 <style>
   .grow { flex: 1; min-height: 0; overflow: hidden; }
+  .procs { display: flex; flex-direction: column; }
+  .scroll { flex: 1; min-height: 0; overflow-y: auto; }
+  .filter {
+    width: 100%; margin: 0 0 6px; padding: 3px 6px; background: var(--bg); color: var(--text); border: 1px solid var(--line);
+    font: var(--fs-meta) var(--label); -webkit-user-select: text; user-select: text;
+  }
+  .filter:focus { border-color: var(--accent); outline: none; }
+  .filter::placeholder { color: var(--muted); }
+  .sort { padding: 0; border: 0; background: none; cursor: pointer; font: inherit; letter-spacing: inherit; text-transform: inherit; color: var(--muted); }
+  .sort:hover { color: var(--text); }
+  .sort.on { color: var(--accent); }
+  .sort.on::after { content: " ▾"; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover, tbody tr:focus-visible, tbody tr.open { background: var(--accent-faint); outline: none; }
+  tbody tr:focus-visible td.name, tbody tr.open td.name { color: var(--accent); }
+  .none { margin: 6px 0; color: var(--muted); font: var(--fs-meta) var(--label); }
+  .notice { margin: 4px 0 0; min-height: 1.4em; color: var(--muted); font: var(--fs-meta) var(--label); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .clock { display: flex; justify-content: center; font: 200 var(--fs-clock)/1 var(--label); color: var(--text); letter-spacing: .02em; padding: 8px 0 16px; font-variant-numeric: tabular-nums; }
   .clock .sep { color: var(--accent-dim); padding: 0 4px; }
   .cpu-row { display: grid; grid-template-columns: 72px 1fr; align-items: center; gap: 8px; margin-bottom: 6px; }

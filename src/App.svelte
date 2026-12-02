@@ -14,6 +14,7 @@
   import CommandPalette from "./lib/CommandPalette.svelte";
   import FolderMenu from "./lib/FolderMenu.svelte";
   import { loadApps } from "./lib/places.svelte";
+  import { isShown, settings, watchConfig } from "./lib/config.svelte";
   import ClaudePanel from "./lib/ClaudePanel.svelte";
   import FileViewer from "./lib/FileViewer.svelte";
   import TasksView from "./lib/TasksView.svelte";
@@ -24,7 +25,8 @@
   import { TASKS_TAB, TERMINAL_TAB, drag, insertPaths, requestClose, session, setTheme, tabs, ui } from "./lib/state.svelte";
   import { isOverdue, taskStore, watchTasks } from "./lib/tasks.svelte";
   import {
-    closeCurrent, closeTab, cyclePane, focusedPane, newTab, restore, save, selectTab, snapshot, split, tabNotes, tabState, tabTitle, terms,
+    setConfigFont, closeCurrent, closeTab, cyclePane, focusedPane, newTab, restore, save, saveScrollback, selectTab, snapshot, split, tabNotes, tabState,
+    tabTitle, terms, views, zoomFont,
   } from "./lib/terms.svelte";
   import { serveCli } from "./lib/cli";
 
@@ -33,7 +35,11 @@
   let dropping = $state(false);
 
   onMount(() => {
-    const stops = [watchTasks(), serveCli()];
+    const stops = [watchTasks(), serveCli(), watchConfig((s) => {
+      setConfigFont(s.config.fontFamily, s.config.fontSize);
+      // The file's theme applies at launch and whenever the file changes; the picker can still switch until then.
+      if (s.config.theme && s.config.theme !== ui.theme.id) setTheme(s.config.theme).then((err) => (settings.notice = err));
+    })];
     loadApps();
     invoke<string>("get_start_dir").catch(() => "").then((dir) => restore(dir));
     const unMenu = listen<string>("menu", (e) => menuAction(e.payload));
@@ -46,7 +52,15 @@
       else if (p.type === "leave") dropping = false;
       else if (p.type === "drop") { dropping = false; insertPaths(p.paths); }
     });
-    return () => { stops.forEach((f) => f()); unMenu.then((f) => f()); unOpen.then((f) => f()); unDrop.then((f) => f()); };
+    // Pane output is saved for the next launch: now and then, and when quitting or reloading.
+    const unQuit = listen("before-quit", () => saveScrollback(true));
+    const sbTimer = setInterval(() => saveScrollback(), 30_000);
+    const onHide = () => saveScrollback(true);
+    addEventListener("pagehide", onHide);
+    return () => {
+      stops.forEach((f) => f()); unMenu.then((f) => f()); unOpen.then((f) => f()); unDrop.then((f) => f()); unQuit.then((f) => f());
+      clearInterval(sbTimer); removeEventListener("pagehide", onHide);
+    };
   });
 
   const overdue = $derived((taskStore.data?.tasks ?? []).filter((t) => isOverdue(t, taskStore.now)).length);
@@ -86,13 +100,37 @@
       case "palette": palette = !palette; break;
       case "next-tab": cycleTab(1); break;
       case "prev-tab": cycleTab(-1); break;
+      case "find": if (pane && ui.tab === TERMINAL_TAB) views.get(pane.id)?.find(); break;
+      case "find-next": if (pane && ui.tab === TERMINAL_TAB) views.get(pane.id)?.findStep(1); break;
+      case "find-prev": if (pane && ui.tab === TERMINAL_TAB) views.get(pane.id)?.findStep(-1); break;
+      case "font-bigger": zoomFont(1); break;
+      case "font-smaller": zoomFont(-1); break;
+      case "font-reset": zoomFont(0); break;
     }
+  }
+
+  /** Menu shortcuts also handled here: the browser preview has no menu, and in the app a key
+   *  handled here (default prevented) doesn't reach the menu as well. Keys an editor already
+   *  handled (its own ⌘F) are left alone. */
+  function menuKey(e: KeyboardEvent): string | null {
+    if (e.ctrlKey || e.defaultPrevented) return null;
+    const k = e.key.toLowerCase();
+    if (k === "f" && !e.shiftKey && ui.tab === TERMINAL_TAB) return "find";
+    if (k === "g" && ui.tab === TERMINAL_TAB) return e.shiftKey ? "find-prev" : "find-next";
+    if (k === "=" || k === "+") return "font-bigger";
+    if (k === "-" && !e.shiftKey) return "font-smaller";
+    if (k === "0" && !e.shiftKey) return "font-reset";
+    return null;
   }
 
   // Shortcuts not in the menu: ⌘1–9 tabs, ⌘] / ⌘[ panes, ⌃⌘F fullscreen.
   async function onKey(e: KeyboardEvent) {
     if (!e.metaKey || e.altKey) return;
-    if (e.ctrlKey && e.key.toLowerCase() === "f") {
+    const action = menuKey(e);
+    if (action) {
+      e.preventDefault();
+      menuAction(action);
+    } else if (e.ctrlKey && e.key.toLowerCase() === "f") {
       e.preventDefault();
       const w = getCurrentWindow();
       await w.setFullscreen(!(await w.isFullscreen())).catch(() => {});
@@ -124,9 +162,18 @@
     <img src={logo} alt="" data-tauri-drag-region />neo<b data-tauri-drag-region>DEX</b>
   </span>
   <span class="cwd" data-tauri-drag-region>{session.cwd}</span>
+  {#if settings.state?.error || settings.notice}
+    <span class="notice" role="status">
+      {settings.notice || `config.toml: ${settings.state?.error} (using defaults)`}
+      {#if settings.notice}<button onclick={() => (settings.notice = "")} aria-label="Dismiss">×</button>{/if}
+    </span>
+  {/if}
   <label class="theme">
     THEME
-    <select value={ui.theme.id} onchange={(e) => setTheme(e.currentTarget.value)}>
+    <select value={ui.theme.id} onchange={(e) => setTheme(e.currentTarget.value).then((err) => (settings.notice = err))}>
+      {#if !THEMES.some((t) => t.id === ui.theme.id)}
+        <optgroup label="From a theme file"><option value={ui.theme.id}>{ui.theme.name}</option></optgroup>
+      {/if}
       {#each THEME_GROUPS as g (g.id)}
         <optgroup label={g.label}>
           {#each THEMES.filter((t) => t.group === g.id) as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
@@ -183,7 +230,12 @@
     </section>
     <div class="bottom"><FilesPanel /></div>
   </div>
-  <aside class="right"><NetworkPanel /><TaskPanel /><ClaudePanel /><AboutPanel /></aside>
+  <aside class="right">
+    {#if isShown("network")}<NetworkPanel />{/if}
+    {#if isShown("tasks")}<TaskPanel />{/if}
+    {#if isShown("claude")}<ClaudePanel />{/if}
+    {#if isShown("this-mac")}<AboutPanel />{/if}
+  </aside>
 </main>
 
 <ApprovalPopup />
@@ -207,6 +259,11 @@
   .brand b { font-weight: 700; letter-spacing: .16em; color: var(--accent); }
   .cwd { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: 0; font: var(--fs-meta) var(--mono); }
   .theme { display: flex; align-items: center; gap: 6px; }
+  .notice {
+    margin-left: auto; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 8px;
+    border: 1px solid var(--warn); color: var(--warn); font: var(--fs-meta) var(--label);
+  }
+  .notice button { margin-left: 6px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
   select { background: var(--bg); color: var(--text); border: 1px solid var(--line-hi); font: var(--fs-meta) var(--label); letter-spacing: .02em; padding: 2px 4px; cursor: pointer; }
   select:hover { border-color: var(--accent); }
   main { height: calc(100% - 30px); display: grid; grid-template-columns: 330px minmax(0, 1fr) 300px; gap: 10px; padding: 10px; }

@@ -43,7 +43,8 @@ The Claude Usage panel shows every limit Anthropic's usage API returns: the 5-ho
 - **Token:** read from Claude Code's Keychain item (`Claude Code-credentials`) through `/usr/bin/security`. macOS asks once to let that system tool read it.
 - **Where it goes:** the token is sent only to `api.anthropic.com`.
 - **No refresh:** neoDEX never refreshes the token, because that would rotate Claude Code's refresh token and could sign Claude Code out. When the token expires, the panel waits for Claude Code to refresh it.
-- **How often:** every 60 s while neoDEX is focused, every 180 s otherwise. A rate limit keeps the last numbers and says how old they are.
+- **How often:** every 60 s while neoDEX is focused, every 180 s when it isn't, every 10 min while the window is hidden or minimized.
+- **Rate limits (HTTP 429):** waits as long as `Retry-After` asks (kept between 1 min and 2 h), or else backs off 2, 4, 8, 16, then 30 min; a success resets it. Meanwhile the panel keeps the last numbers, says how old they are, and when the next try is.
 
 ## Notifications from programs
 

@@ -38,8 +38,22 @@ export const terms = $state({
   ready: false,
 });
 
+/** A mounted pane's xterm and what the app can ask of it. */
+export interface PaneView {
+  term: Terminal;
+  focus(): void;
+  /** Open (or re-focus) the find bar. */
+  find(): void;
+  /** Next (1) / previous (-1) match; opens the find bar when there's nothing to search for. */
+  findStep(dir: 1 | -1): void;
+  /** The last ~1000 lines, serialized for the next launch ("" when empty). */
+  scrollback(): string;
+  /** When the pane last printed something (ms), to keep the busiest panes' scrollback. */
+  activeAt(): number;
+}
+
 /** Live xterm instances, for capture / focus / typing. Not reactive. */
-export const views = new Map<number, { term: Terminal; focus(): void }>();
+export const views = new Map<number, PaneView>();
 
 let nextId = 1;
 
@@ -139,6 +153,7 @@ export function closePane(pane: number) {
   const rest = remove(tab.layout);
   const cwd = terms.panes[pane]?.cwd || null;
   delete terms.panes[pane];
+  forgetScrollback(pane);
   if (rest) {
     tab.layout = rest;
     if (tab.focus === pane) tab.focus = leaves(rest)[0];
@@ -157,7 +172,7 @@ export function closeTab(id: number) {
   const tab = terms.tabs.find((t) => t.id === id);
   if (!tab) return;
   const i = terms.tabs.indexOf(tab);
-  for (const p of leaves(tab.layout)) delete terms.panes[p];
+  for (const p of leaves(tab.layout)) { delete terms.panes[p]; forgetScrollback(p); }
   terms.tabs.splice(i, 1);
   if (!terms.tabs.length) newTab(null);
   else if (terms.active === id) selectTab(terms.tabs[Math.min(i, terms.tabs.length - 1)].id);
@@ -231,6 +246,7 @@ export function snapshot(): string {
 
 export function save(json: string) {
   try { localStorage.setItem(KEY, json); } catch { /* storage unavailable */ }
+  saveScrollback();
 }
 
 /** Restore the saved tabs; make sure one pane is in `startDir` and focus it. */
@@ -238,11 +254,16 @@ export function restore(startDir: string) {
   let saved: Saved | null = null;
   try { saved = JSON.parse(localStorage.getItem(KEY) ?? "null"); } catch { /* corrupt: start fresh */ }
   terms.recent = saved?.recent ?? [];
+  // Scrollback is keyed by pane id, and panes get new ids here: hand each new pane its old
+  // output, then store it again under the new ids.
+  let output: Record<string, string> = {};
+  try { output = JSON.parse(localStorage.getItem(SCROLLBACK_KEY) ?? "{}") ?? {}; } catch { /* corrupt: drop it */ }
   for (const t of saved?.tabs ?? []) {
     const ids = new Map<number, number>();
     const rebuild = (n: Layout): Layout => {
       if ("pane" in n) {
         const id = newPane(saved!.cwds[n.pane] || null);
+        if (typeof output[n.pane] === "string") restored.set(id, output[n.pane]);
         ids.set(n.pane, id);
         return { pane: id };
       }
@@ -256,4 +277,88 @@ export function restore(startDir: string) {
   if (here) focusPane(here.id);
   else newTab(startDir);
   terms.ready = true;
+  saveScrollback(true);
+}
+
+// ── Scrollback: each pane's recent output comes back on relaunch, above the new shell ──
+const SCROLLBACK_KEY = "neodex.scrollback";
+/** Total kept across panes, in bytes (UTF-16, as WebKit counts localStorage). */
+const SCROLLBACK_BUDGET = 2 * 1024 * 1024;
+/** Saved output for panes restored this launch, until their terminal takes it. */
+const restored = new Map<number, string>();
+let scrollbackChanged = false;
+let forgetTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** The saved output for a pane, once (its terminal writes it before the shell starts). */
+export function takeRestored(pane: number): string | undefined {
+  const s = restored.get(pane);
+  restored.delete(pane);
+  return s;
+}
+
+/** A pane printed something: its scrollback needs saving again. */
+export function noteOutput() { scrollbackChanged = true; }
+
+/** A closed pane's output is dropped from storage (soon, batched with other closes). */
+function forgetScrollback(pane: number) {
+  restored.delete(pane);
+  scrollbackChanged = true;
+  clearTimeout(forgetTimer);
+  forgetTimer = setTimeout(() => saveScrollback(), 1000);
+}
+
+/** Store every open pane's recent output, busiest panes first, within the budget; the least
+ *  recently active panes lose theirs first. Does nothing if no pane printed since last time,
+ *  unless `force`. */
+export function saveScrollback(force = false) {
+  if (!terms.ready || (!scrollbackChanged && !force)) return;
+  scrollbackChanged = false;
+  const items: { id: number; at: number; data: string }[] = [];
+  for (const id of Object.keys(terms.panes).map(Number)) {
+    const v = views.get(id);
+    const data = v ? v.scrollback() : restored.get(id); // not mounted yet: keep what it had
+    if (data) items.push({ id, at: v ? v.activeAt() : 0, data });
+  }
+  items.sort((a, b) => b.at - a.at);
+  const out: Record<number, string> = {};
+  let used = 0;
+  for (const it of items) {
+    if (used + it.data.length * 2 > SCROLLBACK_BUDGET) break;
+    used += it.data.length * 2;
+    out[it.id] = it.data;
+  }
+  try { localStorage.setItem(SCROLLBACK_KEY, JSON.stringify(out)); } catch { /* full or unavailable */ }
+}
+
+// ── Terminal font size (⌘= / ⌘- / ⌘0), shared by every pane ──
+const FONT_KEY = "neodex.fontSize";
+export const FONT_DEFAULT = 13;
+const FONT_MIN = 9, FONT_MAX = 24;
+const clampFont = (n: number) => Math.min(FONT_MAX, Math.max(FONT_MIN, Math.round(n)));
+
+export const DEFAULT_FAMILY = '"SF Mono", "JetBrains Mono", Menlo, monospace';
+
+export const termFont = $state({
+  /** What ⌘0 returns to: 13, or the config file's font-size. */
+  base: FONT_DEFAULT,
+  family: DEFAULT_FAMILY,
+  size: (() => {
+    try {
+      const n = Number(localStorage.getItem(FONT_KEY));
+      return n ? clampFont(n) : FONT_DEFAULT;
+    } catch { return FONT_DEFAULT; }
+  })(),
+});
+
+/** From the config file: its font-size becomes the size and what ⌘0 returns to. */
+export function setConfigFont(family: string | null | undefined, size: number | null | undefined) {
+  termFont.family = family ? `"${family.replace(/"/g, "")}", ${DEFAULT_FAMILY}` : DEFAULT_FAMILY;
+  const base = size ? clampFont(size) : FONT_DEFAULT;
+  if (base !== termFont.base) { termFont.base = base; termFont.size = base; }
+}
+
+/** Change the size by `by` points, or back to the default with 0. */
+export function zoomFont(by: number) {
+  termFont.size = by === 0 ? termFont.base : clampFont(termFont.size + by);
+  try { localStorage.setItem(FONT_KEY, String(termFont.size)); } catch { /* storage unavailable */ }
 }

@@ -114,11 +114,11 @@ export function terminalTheme(t: Theme): ITheme {
   };
 }
 
-export function applyCss(t: Theme) {
-  const s = document.documentElement.style;
+/** The CSS variables for a theme; secondary and status text is lifted to readable contrast. */
+export function cssVars(t: Theme): Record<string, string> {
   // Secondary text is checked against the panel surface it sits on.
   const surface = mix(rgb(t.panel), rgb(t.bg), 0.18);
-  const vars: Record<string, string> = {
+  return {
     "--bg": t.bg,
     "--panel": alpha(t.panel, 0.82),
     "--accent": t.accent,
@@ -133,6 +133,13 @@ export function applyCss(t: Theme) {
     "--warn": readable(rgb(t.warn), surface, rgb(t.text)),
     "--danger": readable(rgb(t.danger), surface, rgb(t.text)),
   };
-  for (const [k, v] of Object.entries(vars)) s.setProperty(k, v);
+}
+
+/** WCAG contrast ratio of two #rrggbb colours. */
+export const contrastRatio = (a: string, b: string) => contrast(rgb(a), rgb(b));
+
+export function applyCss(t: Theme) {
+  const s = document.documentElement.style;
+  for (const [k, v] of Object.entries(cssVars(t))) s.setProperty(k, v);
   document.documentElement.style.colorScheme = isLight(t) ? "light" : "dark";
 }

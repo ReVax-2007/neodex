@@ -38,7 +38,9 @@ npm run build:app
 npm run install:cli
 ```
 
-`build:app` produces `src-tauri/target/release/bundle/macos/neoDEX.app`.
+`build:app` produces `src-tauri/target/release/bundle/macos/neoDEX.app`, which `neo` runs from there. To install it in `/Applications` instead, run `npm run build:dmg` and drag neoDEX from the DMG in `src-tauri/target/release/bundle/dmg/`. `neo` uses the repo's build if there is one, otherwise `/Applications/neoDEX.app`.
+
+The build isn't signed with an Apple Developer ID, so on another Mac Gatekeeper blocks it the first time; right-click the app and choose Open.
 
 `install:cli` sets up the commands:
 
@@ -75,6 +77,10 @@ See [docs/cli.md](docs/cli.md) for every command.
 | ⌘] / ⌘[ | Next / previous pane |
 | ⇧⌘] / ⇧⌘[ | Next / previous tab |
 | ⇧⌘P | Command palette: actions, tabs, themes, folders, open in app |
+| ⌘F, ⌘G / ⇧⌘G | Find in the pane's scrollback, next / previous match |
+| ⌘↑ / ⌘↓ | Jump to the previous / next prompt (needs shell integration) |
+| ⌘= / ⌘- / ⌘0 | Bigger / smaller / default terminal text |
+| ⌘-click | Open a link |
 | ⌘S | Save the file in the current file tab |
 | ⌃⌘F | Toggle fullscreen |
 | ⌘Q | Quit (asks first if a file has unsaved edits) |
@@ -87,10 +93,12 @@ In the Tasks tab, Get It Done's keys work: `j` `k` move, `space` completes, `a` 
   - A tab's dot shows a spinner while a program runs.
   - It turns green when a long command finishes while you're looking elsewhere.
   - It turns red on a bell or a desktop notification, which Claude Code and other tools send.
-  - Tabs, splits and folders come back after a relaunch.
+  - Tabs, splits, folders and each pane's last 1000 lines of output come back after a relaunch.
+- **Shell integration (zsh):** neoDEX loads a small zsh hook without touching your dotfiles. It reports the folder instantly when you `cd` and marks each prompt and command. That gives ⌘↑ / ⌘↓ between prompts, a red mark beside commands that failed, and exact "finished" badges. Set `NEODEX_SHELL_INTEGRATION=0` to turn it off.
 - **Files:** the grid follows the shell's folder.
   - Click a folder to `cd` into it. Click a file to open it in a tab: code gets an editor, markdown is rendered, images are previewed.
   - Drag a file onto the terminal to type its path.
+- **Processes:** sort by CPU or memory, filter by name (`/`), and click a process to quit or force-quit it.
 - **Places:** pinned folders and the folders you visit most. Right-click any folder to go there, open a tab there, pin it, copy its path, or open it in Finder, VS Code, a JetBrains IDE, a Git client or another terminal.
 - **Tasks:** the same database as the Get It Done terminal app. Changes show in both apps within two seconds.
 - **Claude Code:**
@@ -102,11 +110,14 @@ In the Tasks tab, Get It Done's keys work: `j` `k` move, `space` completes, `a` 
   - Dark: Dracula, Nord, Catppuccin Mocha, Tokyo Night, Gruvbox Dark, One Dark, Solarized Dark, Rosé Pine, Monokai Pro, iTerm2 Default.
   - Light: Catppuccin Latte, Solarized Light, GitHub Light, Gruvbox Light.
   - The classic schemes use the same terminal colours as Ghostty's and iTerm2's.
+  - Any of Ghostty's 800+ themes, or your own Ghostty or `.itermcolors` file: type its name in the command palette, or set it in the config file.
+- **Config file:** `~/.config/neodex/config.toml` sets the theme, terminal font and hidden panels, and applies as soon as you save. "Edit config file" in the command palette creates it. See [docs/configuration.md](docs/configuration.md). Panels can also be hidden from the palette.
 
 ## Documentation
 
 | | |
 |---|---|
+| [docs/configuration.md](docs/configuration.md) | The config file, theme files, fonts, hiding panels |
 | [docs/cli.md](docs/cli.md) | The `neodex` / `neo` command: launching, controlling panes, completion, exit codes |
 | [docs/integrations.md](docs/integrations.md) | Claude Code approvals and usage, notifications, Get It Done |
 | [docs/architecture.md](docs/architecture.md) | How the Rust core and the Svelte UI fit together, module by module |

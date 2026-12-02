@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Mutex;
@@ -60,6 +61,30 @@ fn size(cols: u16, rows: u16) -> PtySize {
     }
 }
 
+/// The zsh integration script, installed as `<app data>/shell-integration/zsh/.zshenv`.
+const ZSHENV: &str = include_str!("../shell-integration/zshenv.zsh");
+
+/// Inject the integration when the shell is zsh, unless `NEODEX_SHELL_INTEGRATION=0`.
+fn wants_zsh_integration(shell: &str, opt_out: Option<&str>) -> bool {
+    let is_zsh = Path::new(shell).file_name().is_some_and(|n| n == "zsh");
+    is_zsh && opt_out.is_none_or(|v| v.trim() != "0")
+}
+
+/// Write the integration's `.zshenv` under `base` (only when it changed) and return the
+/// folder to use as ZDOTDIR.
+fn install_zsh_integration(base: &Path) -> std::io::Result<PathBuf> {
+    let dir = base.join("shell-integration").join("zsh");
+    std::fs::create_dir_all(&dir)?;
+    let file = dir.join(".zshenv");
+    if std::fs::read_to_string(&file).ok().as_deref() != Some(ZSHENV) {
+        // Write and rename, so a shell starting meanwhile never reads half a file.
+        let tmp = dir.join(format!(".zshenv.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, ZSHENV)?;
+        std::fs::rename(&tmp, &file)?;
+    }
+    Ok(dir)
+}
+
 #[tauri::command]
 pub fn pty_spawn(
     app: AppHandle,
@@ -75,7 +100,7 @@ pub fn pty_spawn(
         .map_err(|e| e.to_string())?;
 
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    let mut cmd = CommandBuilder::new(shell);
+    let mut cmd = CommandBuilder::new(&shell);
     cmd.arg("-l");
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
@@ -85,6 +110,27 @@ pub fn pty_spawn(
         cmd.env("NEODEX_PANE", pane.to_string());
     }
     cmd.env("NEODEX_PORT", crate::approvals::port().to_string());
+    // zsh: load neoDEX's prompt hooks (cwd, prompt and command markers) before the user's own
+    // config, without touching their dotfiles. Other shells start untouched.
+    let opt_out = std::env::var("NEODEX_SHELL_INTEGRATION").ok();
+    if wants_zsh_integration(&shell, opt_out.as_deref()) {
+        let dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| e.to_string())
+            .and_then(|d| install_zsh_integration(&d).map_err(|e| e.to_string()));
+        match dir {
+            Ok(dir) => {
+                // The integration's .zshenv puts this back (or unsets ZDOTDIR when it wasn't set).
+                match std::env::var_os("ZDOTDIR") {
+                    Some(orig) => cmd.env("NEODEX_ZDOTDIR", orig),
+                    None => cmd.env_remove("NEODEX_ZDOTDIR"),
+                }
+                cmd.env("ZDOTDIR", dir);
+            }
+            Err(e) => eprintln!("neoDEX: zsh integration unavailable: {e}"),
+        }
+    }
     // New sessions open where neoDEX was launched, or in `cwd` when the UI asks.
     cmd.cwd(
         cwd.map(std::path::PathBuf::from)
@@ -272,4 +318,105 @@ pub fn pty_cwd(sessions: State<'_, Sessions>, id: u32) -> Option<String> {
         ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always),
     );
     Some(sys.process(pid)?.cwd()?.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn integration_only_for_zsh_unless_opted_out() {
+        assert!(wants_zsh_integration("/bin/zsh", None));
+        assert!(wants_zsh_integration("/opt/homebrew/bin/zsh", Some("1")));
+        assert!(!wants_zsh_integration("/bin/zsh", Some("0")));
+        assert!(!wants_zsh_integration("/bin/bash", None));
+        assert!(!wants_zsh_integration("/usr/local/bin/fish", None));
+        assert!(!wants_zsh_integration("/bin/zsh-wrapper", None));
+    }
+
+    #[test]
+    fn integration_script_restores_zdotdir_and_hooks_prompts() {
+        // Restores ZDOTDIR before sourcing the user's .zshenv, and only adds hooks interactively.
+        let restore = ZSHENV.find("ZDOTDIR=$NEODEX_ZDOTDIR").unwrap();
+        let unset = ZSHENV.find("builtin unset ZDOTDIR").unwrap();
+        let source = ZSHENV.find("builtin source").unwrap();
+        assert!(restore < source && unset < source);
+        assert!(ZSHENV.contains("[[ -o interactive"));
+        for needle in ["add-zsh-hook precmd", "add-zsh-hook preexec", "]133;A", "]133;C", "]133;D;", "]7;file://"] {
+            assert!(ZSHENV.contains(needle), "missing {needle}");
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("neodex-pty-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn install_writes_once_and_returns_zdotdir() {
+        let base = scratch("install");
+        let dir = install_zsh_integration(&base).unwrap();
+        assert_eq!(dir, base.join("shell-integration/zsh"));
+        assert_eq!(std::fs::read_to_string(dir.join(".zshenv")).unwrap(), ZSHENV);
+        install_zsh_integration(&base).unwrap(); // unchanged: no rewrite, no error
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Runs the real script in zsh against a throwaway HOME: the user's files still load,
+    /// ZDOTDIR is restored, and the hooks emit OSC 7 (URL-encoded) and OSC 133.
+    #[test]
+    fn zsh_runs_integration_and_user_config() {
+        if !Path::new("/bin/zsh").exists() {
+            return;
+        }
+        let base = scratch("zsh");
+        let home = base.join("home dir");
+        let zdot = base.join("my zdot");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&zdot).unwrap();
+        std::fs::write(zdot.join(".zshenv"), "export FROM_ZSHENV=1\n").unwrap();
+        std::fs::write(zdot.join(".zshrc"), "alias neodex_test_alias='echo hi'\nPS1='> '\n").unwrap();
+        let dir = install_zsh_integration(&base).unwrap();
+        let run = |orig: Option<&Path>, input: &str| {
+            let mut c = Command::new("/bin/zsh");
+            c.args(["-l", "-i"])
+                .env("HOME", &home)
+                .env("ZDOTDIR", &dir)
+                .env_remove("NEODEX_SHELL_INTEGRATION")
+                .current_dir(&home)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            match orig {
+                Some(o) => c.env("NEODEX_ZDOTDIR", o),
+                None => c.env_remove("NEODEX_ZDOTDIR"),
+            };
+            let mut child = c.spawn().unwrap();
+            child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+            let out = child.wait_with_output().unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+        };
+
+        let out = run(
+            Some(&zdot),
+            "print -r -- \"Z=$ZDOTDIR E=$FROM_ZSHENV\"; whence -w neodex_test_alias\nfalse\nexit\n",
+        );
+        assert!(out.contains(&format!("Z={} E=1", zdot.display())), "{out}");
+        assert!(out.contains("neodex_test_alias: alias"), "{out}");
+        assert!(out.contains("\x1b]133;A\x07"), "{out}");
+        assert!(out.contains("\x1b]133;C\x07"), "{out}");
+        assert!(out.contains("\x1b]133;D;1\x07"), "{out}");
+        assert!(out.contains("/home%20dir\x07"), "{out}");
+        assert!(out.contains("\x1b]7;file://"), "{out}");
+
+        // ZDOTDIR wasn't set: it's unset again, so zsh reads the user's files from $HOME.
+        std::fs::write(home.join(".zshrc"), "alias home_alias=ls\n").unwrap();
+        let out = run(None, "print -r -- \"Z=${ZDOTDIR-unset}\"; whence -w home_alias\nexit\n");
+        assert!(out.contains("Z=unset"), "{out}");
+        assert!(out.contains("home_alias: alias"), "{out}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

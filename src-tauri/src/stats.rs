@@ -1,13 +1,66 @@
 //! CPU, memory and process stats read in-process via sysinfo and pushed to the UI.
-//! Samples every 2 s while the window is focused, every 5 s otherwise.
+//! Samples every 2 s while the window is focused, 5 s when it isn't, 30 s while it's hidden
+//! or minimized. Also owns the process actions (filter, quit) and the shared
+//! window-activity check the other background watchers pace themselves with.
 
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use sysinfo::{Components, ProcessRefreshKind, ProcessesToUpdate, System};
+use sysinfo::{Components, ProcessRefreshKind, ProcessesToUpdate, System, Users};
 use tauri::{AppHandle, Emitter, Manager};
 
 const TOP_PROCESSES: usize = 8;
+/// Most rows the process filter returns.
+const MATCH_LIMIT: usize = 30;
+
+// ── Window activity, shared by every background watcher ──
+
+/// How much the user can currently see of neoDEX.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Activity {
+    Focused,
+    /// Visible but another app is in front (or the window is on another Space).
+    Unfocused,
+    /// Minimized or hidden (⌘H): nothing is on screen.
+    Hidden,
+}
+
+pub fn activity(app: &AppHandle) -> Activity {
+    let Some(w) = app.get_webview_window("main") else {
+        return Activity::Focused;
+    };
+    let visible = w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false);
+    if !visible {
+        Activity::Hidden
+    } else if w.is_focused().unwrap_or(true) {
+        Activity::Focused
+    } else {
+        Activity::Unfocused
+    }
+}
+
+/// Sleep until `interval(activity)` has passed since the call. Re-checks the window every
+/// second, so a slow hidden-window wait ends promptly once the window comes back.
+pub fn pace(app: &AppHandle, interval: impl Fn(Activity) -> Duration) {
+    let start = Instant::now();
+    loop {
+        let need = interval(activity(app));
+        let spent = start.elapsed();
+        if spent >= need {
+            return;
+        }
+        std::thread::sleep((need - spent).min(Duration::from_secs(1)));
+    }
+}
+
+fn sample_every(a: Activity) -> Duration {
+    Duration::from_secs(match a {
+        Activity::Focused => 2,
+        Activity::Unfocused => 5,
+        Activity::Hidden => 30,
+    })
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,6 +70,127 @@ struct Proc {
     cpu: f32,
     mem: u64,
     mem_pct: f32,
+}
+
+/// Every process from the latest sample, kept for the filter command.
+#[derive(Clone)]
+struct ProcEntry {
+    proc: Proc,
+    uid: Option<u32>,
+}
+
+fn all_procs() -> &'static Mutex<Vec<ProcEntry>> {
+    static ALL: OnceLock<Mutex<Vec<ProcEntry>>> = OnceLock::new();
+    ALL.get_or_init(Default::default)
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcMatch {
+    pid: u32,
+    name: String,
+    cpu: f32,
+    mem: u64,
+    mem_pct: f32,
+    user: Option<String>,
+}
+
+/// Processes whose name contains `query` (case-insensitive), busiest first by `sort`
+/// ("cpu" or "mem"), at most `limit`.
+fn filter_procs<'a>(
+    all: &'a [ProcEntry],
+    query: &str,
+    sort: &str,
+    limit: usize,
+) -> Vec<&'a ProcEntry> {
+    let q = query.trim().to_lowercase();
+    let mut hits: Vec<&ProcEntry> = all
+        .iter()
+        .filter(|e| q.is_empty() || e.proc.name.to_lowercase().contains(&q))
+        .collect();
+    if sort == "mem" {
+        hits.sort_by_key(|e| std::cmp::Reverse(e.proc.mem));
+    } else {
+        hits.sort_by(|a, b| b.proc.cpu.total_cmp(&a.proc.cpu));
+    }
+    hits.truncate(limit);
+    hits
+}
+
+fn user_name(uid: u32) -> Option<String> {
+    static USERS: OnceLock<Mutex<(Option<Users>, Option<Instant>)>> = OnceLock::new();
+    let mut cache = USERS.get_or_init(Default::default).lock().ok()?;
+    let find = |u: &Users| {
+        u.iter()
+            .find(|x| **x.id() == uid)
+            .map(|x| x.name().to_string())
+    };
+    if let Some(name) = cache.0.as_ref().and_then(find) {
+        return Some(name);
+    }
+    // Unknown uid: re-read the user list, at most once a minute.
+    if cache
+        .1
+        .is_none_or(|t| t.elapsed() > Duration::from_secs(60))
+    {
+        cache.0 = Users::new_with_refreshed_list().ok();
+        cache.1 = Some(Instant::now());
+    }
+    cache.0.as_ref().and_then(find)
+}
+
+/// Processes matching the filter, from the latest sample (all of them, not just the top 8).
+#[tauri::command]
+pub fn find_processes(query: String, sort: Option<String>) -> Vec<ProcMatch> {
+    let all = all_procs().lock().unwrap();
+    filter_procs(&all, &query, sort.as_deref().unwrap_or("cpu"), MATCH_LIMIT)
+        .into_iter()
+        .map(|e| ProcMatch {
+            pid: e.proc.pid,
+            name: e.proc.name.clone(),
+            cpu: e.proc.cpu,
+            mem: e.proc.mem,
+            mem_pct: e.proc.mem_pct,
+            user: e.uid.and_then(user_name),
+        })
+        .collect()
+}
+
+/// Why a pid may not be signalled, before trying.
+fn kill_guard(pid: u32, own: u32) -> Result<i32, String> {
+    if pid <= 1 {
+        return Err("neoDEX won't signal the system's launchd or kernel".into());
+    }
+    if pid == own {
+        return Err("That's neoDEX itself; quit it from its menu instead".into());
+    }
+    i32::try_from(pid).map_err(|_| "That isn't a valid process ID".to_string())
+}
+
+fn kill_error(errno: i32) -> String {
+    match errno {
+        libc::EPERM => "That process belongs to another user".into(),
+        libc::ESRCH => "That process has already exited".into(),
+        e => format!(
+            "Couldn't signal the process: {}",
+            std::io::Error::from_raw_os_error(e)
+        ),
+    }
+}
+
+/// Quit (SIGTERM) or force quit (SIGKILL) a process.
+#[tauri::command]
+pub fn kill_process(pid: u32, force: bool) -> Result<(), String> {
+    let pid = kill_guard(pid, std::process::id())?;
+    let sig = if force { libc::SIGKILL } else { libc::SIGTERM };
+    // SAFETY: kill(2) takes plain integers and touches no memory of ours.
+    if unsafe { libc::kill(pid, sig) } == 0 {
+        Ok(())
+    } else {
+        Err(kill_error(
+            std::io::Error::last_os_error().raw_os_error().unwrap_or(0),
+        ))
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -35,7 +209,10 @@ struct Snapshot {
     load: [f64; 3],
     uptime: u64,
     process_count: usize,
+    /// Busiest by CPU.
     top: Vec<Proc>,
+    /// Largest by resident memory.
+    top_mem: Vec<Proc>,
 }
 
 #[derive(Serialize)]
@@ -123,20 +300,29 @@ pub fn spawn_sampler(app: AppHandle) {
                 sys.refresh_memory();
                 sys.refresh_processes_specifics(ProcessesToUpdate::All, true, procs);
 
-                let mut top: Vec<Proc> = sys
+                let all: Vec<ProcEntry> = sys
                     .processes()
                     .values()
-                    .map(|p| Proc {
-                        pid: p.pid().as_u32(),
-                        name: p.name().to_string_lossy().into_owned(),
-                        cpu: p.cpu_usage(),
-                        mem: p.memory(),
-                        mem_pct: 100.0 * p.memory() as f32 / sys.total_memory().max(1) as f32,
+                    .map(|p| ProcEntry {
+                        proc: Proc {
+                            pid: p.pid().as_u32(),
+                            name: p.name().to_string_lossy().into_owned(),
+                            cpu: p.cpu_usage(),
+                            mem: p.memory(),
+                            mem_pct: 100.0 * p.memory() as f32 / sys.total_memory().max(1) as f32,
+                        },
+                        uid: p.user_id().map(|u| **u),
                     })
                     .collect();
-                top.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
-                let process_count = top.len();
-                top.truncate(TOP_PROCESSES);
+                let process_count = all.len();
+                let pick = |sort| -> Vec<Proc> {
+                    filter_procs(&all, "", sort, TOP_PROCESSES)
+                        .into_iter()
+                        .map(|e| e.proc.clone())
+                        .collect()
+                };
+                let (top, top_mem) = (pick("cpu"), pick("mem"));
+                *all_procs().lock().unwrap() = all;
 
                 let load = System::load_average()
                     .map(|l| [l.one, l.five, l.fifteen])
@@ -157,15 +343,89 @@ pub fn spawn_sampler(app: AppHandle) {
                     uptime: System::uptime().unwrap_or(0),
                     process_count,
                     top,
+                    top_mem,
                 };
                 let _ = app.emit("stats", snap);
-
-                let focused = app
-                    .get_webview_window("main")
-                    .and_then(|w| w.is_focused().ok())
-                    .unwrap_or(true);
-                std::thread::sleep(Duration::from_secs(if focused { 2 } else { 5 }));
+                pace(&app, sample_every);
             }
         })
         .expect("failed to start stats thread");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(pid: u32, name: &str, cpu: f32, mem: u64) -> ProcEntry {
+        ProcEntry {
+            proc: Proc {
+                pid,
+                name: name.into(),
+                cpu,
+                mem,
+                mem_pct: 0.0,
+            },
+            uid: None,
+        }
+    }
+
+    #[test]
+    fn filter_matches_name_case_insensitively_and_sorts() {
+        let all = [
+            entry(10, "Safari", 5.0, 900),
+            entry(11, "com.apple.WebKit.WebContent", 20.0, 300),
+            entry(12, "Safari Networking", 1.0, 100),
+            entry(13, "node", 50.0, 5000),
+        ];
+        let pids = |v: Vec<&ProcEntry>| v.iter().map(|e| e.proc.pid).collect::<Vec<_>>();
+        assert_eq!(pids(filter_procs(&all, " SAF ", "cpu", 30)), [10, 12]);
+        assert_eq!(pids(filter_procs(&all, "", "cpu", 2)), [13, 11]);
+        assert_eq!(pids(filter_procs(&all, "", "mem", 2)), [13, 10]);
+        assert_eq!(pids(filter_procs(&all, "webkit", "mem", 30)), [11]);
+        assert!(filter_procs(&all, "nothing", "cpu", 30).is_empty());
+    }
+
+    #[test]
+    fn kill_guard_refuses_system_and_self() {
+        assert!(kill_guard(0, 500).is_err());
+        assert!(kill_guard(1, 500).is_err());
+        assert!(kill_guard(500, 500).unwrap_err().contains("neoDEX itself"));
+        assert!(kill_guard(u32::MAX, 500).is_err());
+        assert_eq!(kill_guard(4242, 500), Ok(4242));
+    }
+
+    #[test]
+    fn kill_errors_are_plain() {
+        assert_eq!(
+            kill_error(libc::EPERM),
+            "That process belongs to another user"
+        );
+        assert_eq!(kill_error(libc::ESRCH), "That process has already exited");
+    }
+
+    #[test]
+    fn kill_process_refuses_before_signalling() {
+        assert!(kill_process(1, true).is_err());
+        assert!(kill_process(std::process::id(), false).is_err());
+    }
+
+    /// Signals only a `sleep` this test starts itself.
+    #[test]
+    fn kill_process_quits_and_force_quits_own_child() {
+        use std::os::unix::process::ExitStatusExt;
+        for (force, sig) in [(false, libc::SIGTERM), (true, libc::SIGKILL)] {
+            let mut child = std::process::Command::new("/bin/sleep")
+                .arg("300")
+                .spawn()
+                .unwrap();
+            let pid = child.id();
+            assert_eq!(kill_process(pid, force), Ok(()));
+            assert_eq!(child.wait().unwrap().signal(), Some(sig));
+            // Reaped, so the pid is gone.
+            assert_eq!(
+                kill_process(pid, force).unwrap_err(),
+                "That process has already exited"
+            );
+        }
+    }
 }

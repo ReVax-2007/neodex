@@ -1,5 +1,6 @@
 //! Network status: primary interface, IPv4, throughput and latency.
 //! Latency is a TCP connect to 1.1.1.1:443; ICMP ping would need root.
+//! Samples every 2 s while the window is focused, 5 s when it isn't, 30 s while hidden.
 
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
@@ -8,7 +9,18 @@ use serde::Serialize;
 use sysinfo::Networks;
 use tauri::{AppHandle, Emitter};
 
-const INTERVAL: Duration = Duration::from_secs(2);
+/// DNS servers rarely change; the public IP is re-checked every 5 minutes.
+const DNS_EVERY: Duration = Duration::from_secs(30);
+const PUBLIC_IP_EVERY: Duration = Duration::from_secs(300);
+
+fn sample_every(a: crate::stats::Activity) -> Duration {
+    use crate::stats::Activity::*;
+    Duration::from_secs(match a {
+        Focused => 2,
+        Unfocused => 5,
+        Hidden => 30,
+    })
+}
 const PING_TARGET: ([u8; 4], u16) = ([1, 1, 1, 1], 443);
 
 #[derive(Clone, Serialize)]
@@ -84,11 +96,14 @@ pub fn spawn_sampler(app: AppHandle) {
             let mut dns = Vec::new();
             let mut last_local: Option<String> = None;
             let mut last_refresh = Instant::now();
+            let mut last_dns: Option<Instant> = None;
+            let mut last_public: Option<Instant> = None;
+            let due = |t: Option<Instant>, every: Duration| t.is_none_or(|t| t.elapsed() >= every);
             loop {
-                std::thread::sleep(INTERVAL);
+                crate::stats::pace(&app, sample_every);
                 nets.refresh(true);
-                // Byte counts are since the previous refresh, which can be well over INTERVAL
-                // ago when a ping or public-IP lookup was slow (offline, network change).
+                // Byte counts are since the previous refresh: the interval varies with the
+                // window's state, and a slow ping or public-IP lookup stretches it further.
                 let secs = last_refresh.elapsed().as_secs_f64().max(0.001);
                 last_refresh = Instant::now();
 
@@ -104,17 +119,21 @@ pub fn spawn_sampler(app: AppHandle) {
                     })
                     .max_by_key(|(_, d, _)| d.total_received() + d.total_transmitted());
 
-                if tick % 3 == 0 {
+                // Ping every 3rd sample: 6 s focused, 15 s unfocused, 90 s hidden.
+                if tick.is_multiple_of(3) {
                     last_ping = ping();
                 }
-                if tick % 15 == 0 {
+                let dns_due = due(last_dns, DNS_EVERY);
+                if dns_due {
                     dns = dns_servers();
+                    last_dns = Some(Instant::now());
                 }
                 // Public IP: every 5 minutes, right away when the local network changes, and
                 // every 30 s while it's unknown but the network is up (e.g. started offline).
                 let local = primary.map(|(n, _, a)| format!("{}/{a}", n.to_string_lossy()));
-                let retry = public.is_none() && last_ping.is_some() && tick % 15 == 0;
-                if tick % 150 == 0 || local != last_local || retry {
+                let retry = public.is_none() && last_ping.is_some() && dns_due;
+                if due(last_public, PUBLIC_IP_EVERY) || local != last_local || retry {
+                    last_public = Some(Instant::now());
                     public = if last_ping.is_some() || tick == 0 {
                         public_ip()
                     } else {

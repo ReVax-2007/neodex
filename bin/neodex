@@ -6,7 +6,9 @@ set -e
 
 PROG="$(basename "$0")"
 REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+# This repo's release build, else an installed copy (from the DMG).
 APP="${NEODEX_APP:-$REPO/src-tauri/target/release/bundle/macos/neoDEX.app}"
+[ -n "${NEODEX_APP:-}" ] || [ -x "$APP/Contents/MacOS/neodex" ] || APP="/Applications/neoDEX.app"
 BIN="$APP/Contents/MacOS/neodex"
 
 usage() {
@@ -39,7 +41,8 @@ PANE is a pane id from \`$PROG ls\`. Inside neoDEX it defaults to the pane you r
 the command in (\$NEODEX_PANE); outside, to the focused pane.
 
 Environment:
-  NEODEX_APP     Path to neoDEX.app (default: this repo's release build)
+  NEODEX_APP     Path to neoDEX.app (default: this repo's release build,
+                 else /Applications/neoDEX.app)
   NEODEX_PANE    Set in each neoDEX shell: that pane's id
   NEODEX_PORT    Set in each neoDEX shell: the control port (default 47821)
 

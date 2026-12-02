@@ -33,15 +33,16 @@ Why not Electron: it caused eDEX-UI's weight problem (hundreds of MB of RAM, ~10
 | Module | Owns |
 |---|---|
 | `lib.rs` | App setup, the macOS menu, quit handling (asks the UI while files are unsaved), single instance, the command list |
-| `pty.rs` | One pseudo-terminal per pane running your login shell, plus each pane's folder and foreground program. Sets `NEODEX_PANE` / `NEODEX_PORT` for the CLI. Quits when the last shell exits. |
-| `stats.rs` | CPU, memory, swap, temperature and top processes via `sysinfo`. Every 2 s when focused, 5 s otherwise. |
+| `pty.rs` | One pseudo-terminal per pane running your login shell, plus each pane's folder and foreground program. Sets `NEODEX_PANE` / `NEODEX_PORT` for the CLI. zsh shell integration (below). Quits when the last shell exits. |
+| `stats.rs` | CPU, memory, swap, temperature and top processes via `sysinfo`. Every 2 s when focused, 5 s otherwise, 30 s while the window is hidden or minimized. Also the process filter (`find_processes`), Quit / Force Quit (`kill_process`), and the window-activity check the other watchers pace themselves with. |
 | `power.rs` | Battery details and accessory batteries from `ioreg`; Low Power Mode from `pmset` |
-| `net.rs` | Interface, IPv4, ping (TCP to 1.1.1.1), public IP (Cloudflare trace), DNS (`scutil --dns`), throughput |
+| `net.rs` | Interface, IPv4, ping (TCP to 1.1.1.1), public IP (Cloudflare trace), DNS (`scutil --dns`), throughput. Same 2 / 5 / 30 s pacing as `stats.rs`. |
 | `fs.rs` | Directory listing, reading and atomic writing of files, opening files externally, opening folders in installed apps |
 | `claude.rs` | Claude plan limits from `api.anthropic.com/api/oauth/usage` (see [integrations](integrations.md)) |
 | `approvals.rs` | The local HTTP server on 127.0.0.1:47821: Claude Code's permission hook, and `/cli` routed to `cli.rs` |
 | `cli.rs` | The `neodex` control channel: per-launch token, hands requests to the UI and waits for its answer |
 | `tasks.rs` | Get It Done's SQLite database: list, add, edit, complete, soft-delete, undo; polls for outside changes |
+| `config.rs` | `~/.config/neodex/config.toml` (parsed and checked, watched for changes) and the folders theme files are read from |
 | `about.rs` | The facts for the This Mac panel (`system_profiler`, `sw_vers`, package counts), read once |
 
 ## UI (`src`)
@@ -50,7 +51,7 @@ Why not Electron: it caused eDEX-UI's weight problem (hundreds of MB of RAM, ~10
 |---|---|
 | `App.svelte` | Layout, the tab strip, keyboard shortcuts, menu events, session restore |
 | `lib/terms.svelte.ts` | Tabs, the split tree of each tab, pane state (running / done / attention), persistence |
-| `lib/TermArea.svelte`, `lib/Terminal.svelte` | Pane layout and dividers; one xterm per pane, its shell, bell and OSC notifications |
+| `lib/TermArea.svelte`, `lib/Terminal.svelte` | Pane layout and dividers; one xterm per pane, its shell, bell and OSC notifications, find bar (⌘F), ⌘-click links, prompt marks |
 | `lib/cli.ts` | Answers `neodex` commands (`ls`, `split`, `capture`, …) |
 | `lib/state.svelte.ts` | Theme, the current tab, file tabs, `cd` into the focused shell |
 | `lib/places.svelte.ts`, `lib/FolderMenu.svelte` | Pinned and frequent folders, the folder menu, opening folders in apps |
@@ -58,6 +59,8 @@ Why not Electron: it caused eDEX-UI's weight problem (hundreds of MB of RAM, ~10
 | `lib/SystemPanel.svelte`, `NetworkPanel`, `ClaudePanel`, `AboutPanel`, `FilesPanel` | The panels |
 | `lib/FileViewer.svelte` | Code editor, markdown, images; registers unsaved files for the quit prompt |
 | `lib/CommandPalette.svelte`, `ApprovalPopup`, `QuitPrompt` | Overlays |
+| `lib/config.svelte.ts` | The config file's state in the UI, hidden panels |
+| `lib/themeImport.ts` | Ghostty and `.itermcolors` theme files → neoDEX themes |
 | `lib/themes.ts` | Theme colours, and CSS variables derived from them with contrast checks |
 
 ## Where state lives
@@ -65,10 +68,18 @@ Why not Electron: it caused eDEX-UI's weight problem (hundreds of MB of RAM, ~10
 | State | Kept in |
 |---|---|
 | Tabs, splits and each pane's folder | `localStorage` (`neodex.terms`); shells start fresh on relaunch |
+| Each pane's last ~1000 lines | `localStorage` (`neodex.scrollback`, 2 MB in all, keyed like `neodex.terms`); written back above the new shell's output |
+| Terminal font size | `localStorage` (`neodex.fontSize`) |
 | Pinned folders, visit counts, last-used app | `localStorage` (`neodex.places`) |
 | Theme | `localStorage` (`neodex.theme`) |
 | Tasks | Get It Done's database |
 | CLI token | `~/Library/Application Support/dev.neodex.app/cli-token` (0600, new each launch) |
+
+## Shell integration (zsh)
+
+When the shell is zsh, `pty.rs` writes `src-tauri/shell-integration/zshenv.zsh` to `~/Library/Application Support/dev.neodex.app/shell-integration/zsh/.zshenv` and starts zsh with `ZDOTDIR` pointing there (the original goes in `NEODEX_ZDOTDIR`). That file puts `ZDOTDIR` back (or unsets it), sources your own `.zshenv`, and in interactive shells adds `precmd` / `preexec` hooks; your `.zprofile`, `.zshrc` and `.zlogin` then load as usual. Your dotfiles are never edited. Other shells are started untouched. Opt out with `NEODEX_SHELL_INTEGRATION=0`.
+
+The hooks send OSC 7 (the folder, so the pane's cwd updates at once) and OSC 133 A / C / D;status (prompt, command start, command end). The UI uses them for running / finished badges, ⌘↑ / ⌘↓ prompt jumps and a red margin mark on prompts after a failed command. Panes without integration fall back to polling `pty_state` (1.5 s; 5 s with integration; 3× slower while neoDEX is in the background; hidden tabs only after they print something, or not at all with integration).
 
 ## Security notes
 

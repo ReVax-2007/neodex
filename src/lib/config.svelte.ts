@@ -1,0 +1,39 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+// ~/.config/neodex/config.toml (src-tauri/src/config.rs), reloaded when the file changes.
+
+export interface Config { theme?: string | null; fontFamily?: string | null; fontSize?: number | null; hidePanels: string[] }
+export interface ConfigState { path: string; exists: boolean; config: Config; error: string | null }
+
+export type Panel = "battery" | "processes" | "network" | "tasks" | "claude" | "this-mac";
+
+export const settings = $state<{ state: ConfigState | null; hidden: Panel[]; notice: string }>({ state: null, hidden: [], notice: "" });
+
+const HIDDEN_KEY = "neodex.hiddenPanels";
+try { settings.hidden = JSON.parse(localStorage.getItem(HIDDEN_KEY) ?? "[]"); } catch { /* fresh */ }
+
+/** Hidden by the config file or from the palette. */
+export const isShown = (p: Panel) => !settings.hidden.includes(p) && !settings.state?.config.hidePanels.includes(p);
+
+/** Show or hide a panel for this Mac (the palette's toggle; the config file can hide it too). */
+export function togglePanel(p: Panel) {
+  settings.hidden = settings.hidden.includes(p) ? settings.hidden.filter((x) => x !== p) : [...settings.hidden, p];
+  try { localStorage.setItem(HIDDEN_KEY, JSON.stringify(settings.hidden)); } catch { /* ignore */ }
+}
+
+export const PANELS: { id: Panel; label: string }[] = [
+  { id: "battery", label: "Battery" }, { id: "processes", label: "Top processes" }, { id: "network", label: "Network" },
+  { id: "tasks", label: "Tasks" }, { id: "claude", label: "Claude usage" }, { id: "this-mac", label: "This Mac" },
+];
+
+/** Load the config and follow changes; `apply` runs on load and after every change. */
+export function watchConfig(apply: (s: ConfigState) => void): () => void {
+  const set = (s: ConfigState) => { settings.state = s; apply(s); };
+  invoke<ConfigState>("config_get").then(set).catch(() => {});
+  const un = listen<ConfigState>("config-changed", (e) => set(e.payload));
+  return () => { un.then((f) => f()); };
+}
+
+/** The config file's path, created from the commented template if it's missing. */
+export const configPath = () => invoke<string>("config_create");

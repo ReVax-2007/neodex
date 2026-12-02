@@ -14,17 +14,15 @@ A fullscreen sci-fi terminal and system monitor for macOS, in the spirit of [eDE
 
 ## Where things are documented
 
-Using neoDEX: [README.md](README.md). The command line: [docs/cli.md](docs/cli.md). Claude Code, notifications and Get It Done: [docs/integrations.md](docs/integrations.md). Stack and modules: [docs/architecture.md](docs/architecture.md). Building and testing: [docs/development.md](docs/development.md).
+Using neoDEX: [README.md](README.md). Settings and themes: [docs/configuration.md](docs/configuration.md). The command line: [docs/cli.md](docs/cli.md). Claude Code, notifications and Get It Done: [docs/integrations.md](docs/integrations.md). Stack and modules: [docs/architecture.md](docs/architecture.md). Building and testing: [docs/development.md](docs/development.md).
 
 ## Roadmap
 
 | Next | Notes |
 |---|---|
-| Shell integration | OSC 7 / OSC 133 for instant cwd and per-command blocks |
-| Process actions | Kill / filter from the process list |
 | Codex approvals | Same popup once Codex is installed and its hook format is confirmed |
-| Config file | `~/.config/neodex/config.toml` with live reload; user themes |
-| Distribution | Universal build, signing, notarization, auto-update |
+| Distribution | Developer ID signing and notarization (needs an Apple Developer account), auto-update, universal build |
+| Shell integration for bash and fish | zsh has it; same OSC 7 / 133 hooks |
 | Windows and Linux | ConPTY via portable-pty; WebView2 / WebKitGTK testing |
 
 ## Open questions

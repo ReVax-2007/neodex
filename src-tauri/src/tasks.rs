@@ -321,6 +321,17 @@ fn changed(r: rusqlite::Result<usize>) -> Result<(), String> {
     }
 }
 
+/// How often to look for outside writes: 2 s focused, 5 s unfocused, 30 s while the
+/// window is hidden (the UI reloads anyway when the next check sees a change).
+fn poll_every(a: crate::stats::Activity) -> Duration {
+    use crate::stats::Activity::*;
+    Duration::from_secs(match a {
+        Focused => 2,
+        Unfocused => 5,
+        Hidden => 30,
+    })
+}
+
 /// Emit `tasks-changed` whenever the database (or its WAL) is written, by either app.
 pub fn spawn_watcher(app: AppHandle) {
     let Some(path) = db_path() else { return };
@@ -329,7 +340,7 @@ pub fn spawn_watcher(app: AppHandle) {
         let stamp = || [&path, &wal].map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
         let mut last: [Option<SystemTime>; 2] = stamp();
         loop {
-            std::thread::sleep(Duration::from_secs(2));
+            crate::stats::pace(&app, poll_every);
             let now = stamp();
             if now != last {
                 last = now;

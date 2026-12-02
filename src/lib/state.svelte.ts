@@ -1,24 +1,39 @@
 import { invoke } from "@tauri-apps/api/core";
 import { THEMES, applyCss, type Theme } from "./themes";
+import { parseThemeFile, toTheme } from "./themeImport";
 
+// The theme is a built-in id ("dracula") or a theme file: "ghostty:Kanagawa Wave" (Ghostty's
+// themes, or ~/.config/ghostty/themes) or "file:Mine.itermcolors" (~/.config/neodex/themes).
 const THEME_KEY = "neodex.theme";
 
-function savedTheme(): Theme {
-  let id: string | null = null;
-  try { id = localStorage.getItem(THEME_KEY); } catch { /* storage unavailable */ }
-  return THEMES.find((t) => t.id === id) ?? THEMES[0];
+function savedSpec(): string {
+  try { return localStorage.getItem(THEME_KEY) ?? ""; } catch { return ""; /* storage unavailable */ }
 }
 
-export const ui = $state({ theme: savedTheme(), tab: "terminal" });
+export const ui = $state({ theme: THEMES.find((t) => t.id === savedSpec()) ?? THEMES[0], tab: "terminal" });
 applyCss(ui.theme);
 
-export function setTheme(id: string) {
-  const t = THEMES.find((t) => t.id === id);
-  if (!t) return;
+/** Switch theme; resolves to an error message, or "". */
+export async function setTheme(spec: string): Promise<string> {
+  let t: Theme | undefined = THEMES.find((x) => x.id === spec);
+  if (!t) {
+    const m = spec.match(/^(ghostty|file):(.+)$/);
+    if (!m) return `Unknown theme "${spec}"`;
+    try {
+      const text = await invoke<string>("theme_file", { source: m[1], name: m[2] });
+      t = toTheme(spec, m[2].replace(/\.(itermcolors|conf)$/i, ""), parseThemeFile(m[2], text));
+    } catch (e) {
+      return `Couldn't load theme "${m[2]}": ${e instanceof Error ? e.message : e}`;
+    }
+  }
   ui.theme = t;
   applyCss(t);
-  try { localStorage.setItem(THEME_KEY, id); } catch { /* ignore */ }
+  try { localStorage.setItem(THEME_KEY, spec); } catch { /* ignore */ }
+  return "";
 }
+
+// A theme file chosen last time loads once the core can read it.
+if (savedSpec() && !THEMES.some((t) => t.id === savedSpec())) setTheme(savedSpec());
 
 /** The active terminal session: its PTY id and the shell's working directory. */
 export const session = $state({ id: undefined as number | undefined, cwd: "", tick: 0 });

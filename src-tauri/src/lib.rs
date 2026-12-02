@@ -1,6 +1,7 @@
 mod about;
 mod approvals;
 mod claude;
+mod config;
 mod cli;
 mod fs;
 mod http;
@@ -29,7 +30,7 @@ fn start_dir() -> PathBuf {
         }
     }
     match std::env::current_dir() {
-        Ok(d) if d != PathBuf::from("/") => d,
+        Ok(d) if d != *"/" => d,
         _ => home,
     }
 }
@@ -45,15 +46,25 @@ fn request_quit(app: &AppHandle) {
         }
         let _ = app.emit("quit-requested", ());
     } else {
-        app.exit(0);
+        exit_soon(app);
     }
+}
+
+/// Quit after giving the UI a moment to save the session (`before-quit`: pane scrollback).
+fn exit_soon(app: &AppHandle) {
+    let _ = app.emit("before-quit", ());
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        app.exit(0);
+    });
 }
 
 /// Quit without asking: the UI has saved or deliberately discarded every edit.
 #[tauri::command]
 fn quit_app(app: AppHandle) {
     app.state::<pty::Unsaved>().set(false);
-    app.exit(0);
+    exit_soon(&app);
 }
 
 /// Menu items whose action happens in the UI (sent as a `menu` event with the item id).
@@ -65,6 +76,12 @@ const UI_ITEMS: &[(&str, &str, &str)] = &[
     ("palette", "Command Palette…", "CmdOrCtrl+Shift+P"),
     ("next-tab", "Next Tab", "CmdOrCtrl+Shift+]"),
     ("prev-tab", "Previous Tab", "CmdOrCtrl+Shift+["),
+    ("find", "Find…", "CmdOrCtrl+F"),
+    ("find-next", "Find Next", "CmdOrCtrl+G"),
+    ("find-prev", "Find Previous", "CmdOrCtrl+Shift+G"),
+    ("font-bigger", "Bigger Text", "CmdOrCtrl+="),
+    ("font-smaller", "Smaller Text", "CmdOrCtrl+-"),
+    ("font-reset", "Actual Size", "CmdOrCtrl+0"),
 ];
 
 /// neoDEX's menu. Built by hand rather than from `Menu::default` because two default
@@ -123,6 +140,10 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                     &P::copy(app, None)?,
                     &P::paste(app, None)?,
                     &P::select_all(app, None)?,
+                    &sep()?,
+                    &item("find")?,
+                    &item("find-next")?,
+                    &item("find-prev")?,
                 ],
             )?,
             &Submenu::with_items(
@@ -134,6 +155,10 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                     &sep()?,
                     &item("next-tab")?,
                     &item("prev-tab")?,
+                    &sep()?,
+                    &item("font-bigger")?,
+                    &item("font-smaller")?,
+                    &item("font-reset")?,
                     &sep()?,
                     &P::fullscreen(app, None)?,
                 ],
@@ -199,15 +224,15 @@ pub fn run() {
             approvals::spawn_server(app.handle().clone());
             claude::spawn_poller(app.handle().clone());
             tasks::spawn_watcher(app.handle().clone());
+            config::spawn_watcher(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing the only window quits; with unsaved edits, ask first.
+            // Closing the only window quits (after the UI saves the session); with unsaved
+            // edits, ask first.
             if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.app_handle().state::<pty::Unsaved>().get() {
-                    api.prevent_close();
-                    request_quit(window.app_handle());
-                }
+                api.prevent_close();
+                request_quit(window.app_handle());
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -216,6 +241,10 @@ pub fn run() {
             get_start_dir,
             cli::cli_respond,
             about::about,
+            config::config_get,
+            config::config_create,
+            config::theme_files,
+            config::theme_file,
             pty::pty_state,
             pty::pty_spawn,
             pty::pty_write,
@@ -233,6 +262,8 @@ pub fn run() {
             fs::read_binary_file,
             claude::claude_usage,
             stats::system_info,
+            stats::find_processes,
+            stats::kill_process,
             approvals::approval_respond,
             approvals::approval_pending,
             tasks::tasks_list,
