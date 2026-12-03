@@ -3,7 +3,11 @@ import { listen } from "@tauri-apps/api/event";
 
 // ~/.config/neodex/config.toml (src-tauri/src/config.rs), reloaded when the file changes.
 
-export interface Config { theme?: string | null; fontFamily?: string | null; fontSize?: number | null; hidePanels: string[] }
+export interface Config {
+  theme?: string | null; fontFamily?: string | null; fontSize?: number | null; hidePanels: string[];
+  cursorStyle?: "block" | "bar" | "underline" | null; cursorBlink?: boolean | null; scrollbackLines?: number | null;
+  copyOnSelect?: boolean | null; optionAsAlt?: boolean | null; pasteProtection?: boolean | null; toggleHotkey?: string | null;
+}
 export interface ConfigState { path: string; exists: boolean; config: Config; error: string | null }
 
 export type Panel = "battery" | "processes" | "network" | "commands" | "tasks" | "claude" | "this-mac";

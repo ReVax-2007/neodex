@@ -11,6 +11,7 @@
   import FilesPanel from "./lib/FilesPanel.svelte";
   import ApprovalPopup from "./lib/ApprovalPopup.svelte";
   import QuitPrompt from "./lib/QuitPrompt.svelte";
+  import ConfirmPrompt from "./lib/ConfirmPrompt.svelte";
   import CommandPalette from "./lib/CommandPalette.svelte";
   import FolderMenu from "./lib/FolderMenu.svelte";
   import { loadApps } from "./lib/places.svelte";
@@ -27,7 +28,7 @@
   import { isOverdue, taskStore, watchTasks } from "./lib/tasks.svelte";
   import {
     setConfigFont, closeCurrent, closeTab, cyclePane, focusedPane, newTab, restore, save, saveScrollback, selectTab, snapshot, split, tabNotes, tabState,
-    tabTitle, terms, views, zoomFont,
+    tabTitle, termOpts, terms, toggleZoom, views, zoomFont,
   } from "./lib/terms.svelte";
   import { serveCli } from "./lib/cli";
 
@@ -38,6 +39,11 @@
   onMount(() => {
     const stops = [watchTasks(), serveCli(), watchConfig((s) => {
       setConfigFont(s.config.fontFamily, s.config.fontSize);
+      const c = s.config;
+      Object.assign(termOpts, {
+        cursorStyle: c.cursorStyle ?? "block", cursorBlink: c.cursorBlink ?? true, scrollback: c.scrollbackLines ?? 10_000,
+        copyOnSelect: c.copyOnSelect ?? false, optionAsAlt: c.optionAsAlt ?? true, pasteProtection: c.pasteProtection ?? true,
+      });
       // The file's theme applies at launch and whenever the file changes; the picker can still switch until then.
       if (s.config.theme && s.config.theme !== ui.theme.id) setTheme(s.config.theme).then((err) => (settings.notice = err));
     })];
@@ -46,6 +52,8 @@
     const unMenu = listen<string>("menu", (e) => menuAction(e.payload));
     // `neodex [dir]` while neoDEX is already open: a new tab there, in this window.
     const unOpen = listen<string>("open-dir", (e) => newTab(e.payload));
+    // The toggle hotkey couldn't be registered, and so on.
+    const unNotice = listen<string>("config-notice", (e) => (settings.notice = e.payload));
     // Files dropped from Finder anywhere on the window: type their paths into the focused pane.
     const unDrop = getCurrentWebview().onDragDropEvent((e) => {
       const p = e.payload;
@@ -59,7 +67,7 @@
     const onHide = () => saveScrollback(true);
     addEventListener("pagehide", onHide);
     return () => {
-      stops.forEach((f) => f()); unMenu.then((f) => f()); unOpen.then((f) => f()); unDrop.then((f) => f()); unQuit.then((f) => f());
+      stops.forEach((f) => f()); unMenu.then((f) => f()); unOpen.then((f) => f()); unDrop.then((f) => f()); unQuit.then((f) => f()); unNotice.then((f) => f());
       clearInterval(sbTimer); removeEventListener("pagehide", onHide);
     };
   });
@@ -108,6 +116,9 @@
       case "font-smaller": zoomFont(-1); break;
       case "font-reset": zoomFont(0); break;
       case "terminal-only": toggleTerminalOnly(); break;
+      case "zoom-pane": if (ui.tab === TERMINAL_TAB) toggleZoom(); break;
+      case "clear": if (pane && ui.tab === TERMINAL_TAB) views.get(pane.id)?.clear(); break;
+      case "copy-output": if (pane && ui.tab === TERMINAL_TAB) views.get(pane.id)?.copyLastOutput(); break;
     }
   }
 
@@ -123,6 +134,9 @@
     if (k === "-" && !e.shiftKey) return "font-smaller";
     if (k === "0" && !e.shiftKey) return "font-reset";
     if (k === "b" && !e.shiftKey) return "terminal-only";
+    if (k === "enter" && e.shiftKey) return "zoom-pane";
+    if (k === "k" && !e.shiftKey && ui.tab === TERMINAL_TAB) return "clear";
+    if (k === "a" && e.shiftKey && ui.tab === TERMINAL_TAB) return "copy-output";
     return null;
   }
 
@@ -246,6 +260,7 @@
 
 <ApprovalPopup />
 <QuitPrompt />
+<ConfirmPrompt />
 <FolderMenu />
 <CommandPalette bind:open={palette} onrename={() => startRename(terms.active)} />
 

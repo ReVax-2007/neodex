@@ -1,8 +1,8 @@
 //! AI agent permission requests shown as an in-app popup.
 //!
 //! Agents call a local HTTP endpoint from a hook and block until the user answers.
-//! Claude Code: a `PermissionRequest` hook running
-//!   curl -s --max-time 600 -X POST http://127.0.0.1:47821/hooks/claude/permission \
+//! Claude Code and Codex: a `PermissionRequest` hook running
+//!   curl -s --max-time 600 -X POST http://127.0.0.1:47821/hooks/<claude|codex>/permission \
 //!        -H "Content-Type: application/json" --data-binary @-
 //! If neoDEX isn't running or the popup isn't answered in time, the hook prints nothing
 //! and Claude Code falls back to its own prompt. When the agent stops waiting (curl timed
@@ -86,12 +86,12 @@ fn handle(app: AppHandle, mut req: tiny_http::Request) {
     if !from_browser && *req.method() == tiny_http::Method::Post && req.url() == "/cli" {
         return crate::cli::handle(&app, req);
     }
-    if from_browser
-        || *req.method() != tiny_http::Method::Post
-        || req.url() != "/hooks/claude/permission"
-    {
+    let agent = (!from_browser && *req.method() == tiny_http::Method::Post)
+        .then(|| agent_for(req.url()))
+        .flatten();
+    let Some(agent) = agent else {
         return respond(req, 404, "{}".into());
-    }
+    };
 
     let mut body = String::new();
     if std::io::Read::read_to_string(
@@ -112,7 +112,7 @@ fn handle(app: AppHandle, mut req: tiny_http::Request) {
 
     let request = ApprovalRequest {
         id,
-        agent: "Claude Code",
+        agent,
         tool: hook["tool_name"]
             .as_str()
             .unwrap_or("unknown tool")
@@ -158,6 +158,16 @@ fn handle(app: AppHandle, mut req: tiny_http::Request) {
         "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision }
     });
     respond(req, 200, out.to_string());
+}
+
+/// The agent a hook URL belongs to. Claude Code and Codex send the same `PermissionRequest`
+/// JSON and take the same decision back.
+fn agent_for(url: &str) -> Option<&'static str> {
+    match url {
+        "/hooks/claude/permission" => Some("Claude Code"),
+        "/hooks/codex/permission" => Some("Codex"),
+        _ => None,
+    }
 }
 
 /// True once the client at `peer` has closed its connection to us (FIN or reset).
@@ -249,4 +259,17 @@ pub fn approval_respond(pending: State<'_, Pending>, id: u64, allow: bool) -> Re
         .ok_or("request already closed")?;
     tx.send(allow)
         .map_err(|_| "agent stopped waiting".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::agent_for;
+
+    #[test]
+    fn hook_urls_name_their_agent() {
+        assert_eq!(agent_for("/hooks/claude/permission"), Some("Claude Code"));
+        assert_eq!(agent_for("/hooks/codex/permission"), Some("Codex"));
+        assert_eq!(agent_for("/hooks/other/permission"), None);
+        assert_eq!(agent_for("/cli"), None);
+    }
 }

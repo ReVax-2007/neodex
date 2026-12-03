@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Terminal } from "@xterm/xterm";
 import { TERMINAL_TAB, requestClose, tabs as fileTabs, ui } from "./state.svelte";
 import { visit } from "./places.svelte";
+import { confirm } from "./confirm.svelte";
 
 // Terminal tabs and split panes. A tab's layout is a tree of splits; every pane is rendered
 // flat (keyed by id) and positioned from the tree, so splitting or closing a neighbour never
@@ -27,7 +28,8 @@ export interface Pane {
   note: string;
   unread: boolean;
 }
-export interface TermTab { id: number; name: string; layout: Layout; focus: number }
+/** zoomed: a pane shown over the whole tab (⌘⇧↩), until toggled off, split or left. */
+export interface TermTab { id: number; name: string; layout: Layout; focus: number; zoomed?: number | null }
 
 export const terms = $state({
   tabs: [] as TermTab[],
@@ -50,6 +52,10 @@ export interface PaneView {
   scrollback(): string;
   /** When the pane last printed something (ms), to keep the busiest panes' scrollback. */
   activeAt(): number;
+  /** ⌘K: clear the screen and scrollback. */
+  clear(): void;
+  /** ⇧⌘A: copy the last command's output (needs shell integration). */
+  copyLastOutput(): void;
 }
 
 /** Live xterm instances, for capture / focus / typing. Not reactive. */
@@ -137,6 +143,7 @@ export function split(pane: number, dir: Dir, run: string | null = null, focus =
   const replace = (n: Layout): Layout =>
     "pane" in n ? (n.pane === pane ? { dir, ratio: 0.5, a: n, b: { pane: id } } : n) : { ...n, a: replace(n.a), b: replace(n.b) };
   tab.layout = replace(tab.layout);
+  tab.zoomed = null;
   if (focus) focusPane(id);
   return id;
 }
@@ -154,6 +161,7 @@ export function closePane(pane: number) {
   const cwd = terms.panes[pane]?.cwd || null;
   delete terms.panes[pane];
   forgetScrollback(pane);
+  tab.zoomed = null;
   if (rest) {
     tab.layout = rest;
     if (tab.focus === pane) tab.focus = leaves(rest)[0];
@@ -167,10 +175,25 @@ export function closePane(pane: number) {
   if (!terms.tabs.length) newTab(cwd);
 }
 
-/** Close a whole tab and its shells. */
-export function closeTab(id: number) {
+/** Programs running in these panes, for "close anyway?". */
+const runningIn = (panes: number[]) => panes.map((id) => terms.panes[id]?.program).filter((p): p is string => !!p);
+
+/** Ask before closing panes with a program running in them (vim, a build, an agent…). */
+async function okToClose(panes: number[], what: string): Promise<boolean> {
+  const progs = runningIn(panes);
+  if (!progs.length) return true;
+  return confirm({
+    title: `Close ${what}?`,
+    detail: `${progs.join(", ")} ${progs.length === 1 ? "is" : "are"} still running and will be stopped.`,
+    ok: `Close ${what}`,
+    danger: true,
+  });
+}
+
+/** Close a whole tab and its shells (asking first if programs are running in it). */
+export async function closeTab(id: number) {
   const tab = terms.tabs.find((t) => t.id === id);
-  if (!tab) return;
+  if (!tab || !(await okToClose(leaves(tab.layout), "tab"))) return;
   const i = terms.tabs.indexOf(tab);
   for (const p of leaves(tab.layout)) { delete terms.panes[p]; forgetScrollback(p); }
   terms.tabs.splice(i, 1);
@@ -184,6 +207,7 @@ export const tabNotes = (t: TermTab) => leaves(t.layout).map((id) => terms.panes
 export function focusPane(pane: number) {
   const tab = tabOf(pane);
   if (!tab) return;
+  if (tab.zoomed != null && tab.zoomed !== pane) tab.zoomed = null;
   terms.active = tab.id;
   tab.focus = pane;
   ui.tab = TERMINAL_TAB;
@@ -203,15 +227,23 @@ export function selectTab(id: number) {
 }
 
 /** ⌘W: close the file tab, or the focused pane; on the very last pane, quit (asking about unsaved files). */
-export function closeCurrent() {
+export async function closeCurrent() {
   if (ui.tab !== TERMINAL_TAB) {
     if (fileTabs.files.includes(ui.tab)) requestClose(ui.tab);
     return;
   }
   const p = focusedPane();
-  if (!p) return;
+  if (!p || !(await okToClose([p.id], "pane"))) return;
   if (Object.keys(terms.panes).length === 1) invoke("quit_request").catch(() => {});
   else closePane(p.id);
+}
+
+/** ⌘⇧↩: show the focused pane over its whole tab, or put it back. */
+export function toggleZoom() {
+  const t = activeTab();
+  if (!t || leaves(t.layout).length < 2) return;
+  t.zoomed = t.zoomed === t.focus ? null : t.focus;
+  focusPane(t.focus);
 }
 
 /** Next / previous pane in the active tab (⌘] / ⌘[). */
@@ -348,6 +380,16 @@ export const termFont = $state({
       return n ? clampFont(n) : FONT_DEFAULT;
     } catch { return FONT_DEFAULT; }
   })(),
+});
+
+/** Terminal behaviour from the config file (cursor, scrollback, clipboard, keys). */
+export const termOpts = $state({
+  cursorStyle: "block" as "block" | "bar" | "underline",
+  cursorBlink: true,
+  scrollback: 10_000,
+  copyOnSelect: false,
+  optionAsAlt: true,
+  pasteProtection: true,
 });
 
 /** From the config file: its font-size becomes the size and what ⌘0 returns to. */

@@ -20,10 +20,30 @@ Using neoDEX: [README.md](README.md). Settings and themes: [docs/configuration.m
 
 | Next | Notes |
 |---|---|
-| Codex approvals | Same popup once Codex is installed and its hook format is confirmed |
+| Gemini CLI and Aider approvals | Gemini CLI's hooks use a different event and decision format; Aider has no approval hook |
 | Distribution | Developer ID signing and notarization (needs an Apple Developer account), auto-update, universal build |
-| Shell integration for bash and fish | zsh has it; same OSC 7 / 133 hooks |
 | Windows and Linux | ConPTY via portable-pty; WebView2 / WebKitGTK testing |
+
+## Improvements done
+
+| Improvement | Commit |
+|---|---|
+| Config file (`~/.config/neodex/config.toml`), live reload | fd0ba5f |
+| Ghostty and iTerm2 theme import | fd0ba5f |
+| Find in scrollback (⌘F), clickable links (⌘-click) | fd0ba5f |
+| Terminal text size (⌘= / ⌘- / ⌘0) | fd0ba5f |
+| zsh shell integration (OSC 7 / 133): instant `cd`, prompt jumps, failed-command marks | fd0ba5f |
+| Scrollback restored after a relaunch | fd0ba5f |
+| Less CPU for hidden and unfocused panes | fd0ba5f |
+| Terminal only (⌘B), Commands panel, built-in Nerd Font icons | 1956336 |
+| `npm run install:app` keeps /Applications in step | cc22f4a |
+| Shell integration for bash and fish | Dec 3 batch |
+| Codex approval popup | Dec 3 batch |
+| Zoom pane (⇧⌘↩), clear (⌘K), copy last command output (⇧⌘A) | Dec 3 batch |
+| Ask before closing a pane or tab with a program running | Dec 3 batch |
+| Paste protection for multi-line pastes | Dec 3 batch |
+| Unicode 11 widths, inline images (imgcat, Sixel) | Dec 3 batch |
+| Config: cursor style and blink, scrollback lines, copy-on-select, ⌥ as Alt, paste protection, global show/hide hotkey | Dec 3 batch |
 
 ## Open questions
 

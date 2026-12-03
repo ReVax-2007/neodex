@@ -84,6 +84,9 @@ const UI_ITEMS: &[(&str, &str, &str)] = &[
     ("font-smaller", "Smaller Text", "CmdOrCtrl+-"),
     ("font-reset", "Actual Size", "CmdOrCtrl+0"),
     ("terminal-only", "Terminal Only", "CmdOrCtrl+B"),
+    ("zoom-pane", "Zoom Pane", "CmdOrCtrl+Shift+Enter"),
+    ("clear", "Clear Screen and Scrollback", "CmdOrCtrl+K"),
+    ("copy-output", "Copy Last Command Output", "CmdOrCtrl+Shift+A"),
 ];
 
 /// neoDEX's menu. Built by hand rather than from `Menu::default` because two default
@@ -146,6 +149,9 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                     &item("find")?,
                     &item("find-next")?,
                     &item("find-prev")?,
+                    &sep()?,
+                    &item("copy-output")?,
+                    &item("clear")?,
                 ],
             )?,
             &Submenu::with_items(
@@ -155,6 +161,7 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                 &[
                     &item("palette")?,
                     &item("terminal-only")?,
+                    &item("zoom-pane")?,
                     &sep()?,
                     &item("next-tab")?,
                     &item("prev-tab")?,
@@ -205,6 +212,15 @@ pub fn run() {
                 let _ = w.set_focus();
             }
         }))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        config::toggle_window(app);
+                    }
+                })
+                .build(),
+        )
         .manage(StartDir(start_dir()))
         .manage(pty::Sessions::default())
         .manage(pty::Unsaved::default())

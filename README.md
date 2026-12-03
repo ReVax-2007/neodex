@@ -72,7 +72,10 @@ See [docs/cli.md](docs/cli.md) for every command.
 |---|---|
 | ⌘T | New tab |
 | ⌘D / ⇧⌘D | Split right / down |
-| ⌘W | Close pane (the tab closes with its last pane) |
+| ⌘W | Close pane (the tab closes with its last pane). Asks first if a program is still running |
+| ⇧⌘↩ | Zoom: the focused pane fills the tab, or goes back |
+| ⌘K | Clear the screen and scrollback |
+| ⇧⌘A | Copy the last command's output (needs shell integration) |
 | ⌘1 – ⌘9 | Go to tab (⌘9 is the last tab) |
 | ⌘] / ⌘[ | Next / previous pane |
 | ⇧⌘] / ⇧⌘[ | Next / previous tab |
@@ -95,15 +98,15 @@ In the Tasks tab, Get It Done's keys work: `j` `k` move, `space` completes, `a` 
   - It turns green when a long command finishes while you're looking elsewhere.
   - It turns red on a bell or a desktop notification, which Claude Code and other tools send.
   - Tabs, splits, folders and each pane's last 1000 lines of output come back after a relaunch.
-- **Shell integration (zsh):** neoDEX loads a small zsh hook without touching your dotfiles. It reports the folder instantly when you `cd` and marks each prompt and command. That gives ⌘↑ / ⌘↓ between prompts, a red mark beside commands that failed, and exact "finished" badges. Set `NEODEX_SHELL_INTEGRATION=0` to turn it off.
+- **Shell integration (zsh, bash, fish):** neoDEX loads a small hook without touching your dotfiles. It reports the folder instantly when you `cd` and marks each prompt and command. That gives ⌘↑ / ⌘↓ between prompts, a red mark beside commands that failed, and exact "finished" badges. Set `NEODEX_SHELL_INTEGRATION=0` to turn it off.
 - **Files:** the grid follows the shell's folder.
   - Click a folder to `cd` into it. Click a file to open it in a tab: code gets an editor, markdown is rendered, images are previewed.
   - Drag a file onto the terminal to type its path.
 - **Processes:** sort by CPU or memory, filter by name (`/`), and click a process to quit or force-quit it.
 - **Places:** pinned folders and the folders you visit most. Right-click any folder to go there, open a tab there, pin it, copy its path, or open it in Finder, VS Code, a JetBrains IDE, a Git client or another terminal.
 - **Tasks:** the same database as the Get It Done terminal app. Changes show in both apps within two seconds.
-- **Claude Code:**
-  - An approval popup for Claude Code's permission requests: ⌘↩ allows, esc denies.
+- **Claude Code and Codex:**
+  - An approval popup for their permission requests: ⌘↩ allows, esc denies.
   - The Claude usage panel.
   - See [docs/integrations.md](docs/integrations.md).
 - **Themes** (top right or the command palette):
@@ -115,7 +118,13 @@ In the Tasks tab, Get It Done's keys work: `j` `k` move, `space` completes, `a` 
 - **Terminal only:** ⌘B (or the TERMINAL ONLY button at the top) hides the side and bottom panels so the terminal fills the window. It stays that way across launches. Single panels can be hidden from the palette or the config file.
 - **Commands panel:** your saved commands, your shell's aliases, and the commands you run most (from your shell history). Click one to run it in the focused pane, ⌥-click to type it without running, ☆ to save it. The palette finds them too ("Run: …").
 - **Nerd Font icons:** a symbols-only [Nerd Font](https://www.nerdfonts.com) is built in, so `lsd`, `eza`, starship and other tools show their icons whatever terminal font you use.
-- **Config file:** `~/.config/neodex/config.toml` sets the theme, terminal font and hidden panels, and applies as soon as you save. "Edit config file" in the command palette creates it. See [docs/configuration.md](docs/configuration.md). Panels can also be hidden from the palette.
+- **Terminal extras:**
+  - Paste protection: pasting several lines into a shell that would run each one straight away asks first and shows what would run.
+  - Emoji and other wide characters line up (Unicode 11 widths).
+  - Pictures show in the terminal: `imgcat` (iTerm2 inline images) and Sixel.
+  - A system-wide hotkey can show or hide neoDEX from any app (`toggle-hotkey`).
+  - Cursor style, scrollback size, copy-on-select and ⌥ as Alt are set in the config file.
+- **Config file:** `~/.config/neodex/config.toml` sets the theme, terminal font, hidden panels and terminal behaviour, and applies as soon as you save. "Edit config file" in the command palette creates it. See [docs/configuration.md](docs/configuration.md). Panels can also be hidden from the palette.
 
 ## Documentation
 

@@ -7,6 +7,9 @@ theme = "ghostty:Kanagawa Wave"
 font-family = "JetBrains Mono"
 font-size = 14
 hide-panels = ["battery", "this-mac"]
+cursor-style = "bar"
+scrollback-lines = 50000
+toggle-hotkey = "Ctrl+`"
 ```
 
 | Setting | Values |
@@ -15,6 +18,13 @@ hide-panels = ["battery", "this-mac"]
 | `font-family` | Any installed monospace font. Falls back to SF Mono, then Menlo. Nerd Font icons work with any font (a symbols-only Nerd Font is built in) |
 | `font-size` | 8 to 32. ⌘= / ⌘- change it for the session; ⌘0 goes back to this value |
 | `hide-panels` | Any of `battery`, `processes`, `network`, `commands`, `tasks`, `claude`, `this-mac`. ⌘B hides all of them at once |
+| `cursor-style` | `block` (default), `bar` or `underline` |
+| `cursor-blink` | `true` (default) or `false` |
+| `scrollback-lines` | Lines each pane keeps, 1000 to 100000 (default 10000) |
+| `copy-on-select` | `true` copies text as soon as you select it (default `false`) |
+| `option-as-alt` | `true` (default): ⌥ is Meta/Alt, so ⌥B / ⌥F jump words. `false`: ⌥ types characters such as € or # |
+| `paste-protection` | `true` (default): pasting several lines into a shell without bracketed paste asks first |
+| `toggle-hotkey` | A system-wide shortcut that brings neoDEX to the front, or hides it when it's already there. Examples: ``"Ctrl+`"``, `"Alt+Space"`, `"CmdOrCtrl+Shift+Space"`. Off unless set. If another app already uses it, neoDEX says so at the top of the window |
 
 If the file has a mistake (an unknown setting, a value out of range, broken TOML), neoDEX keeps the defaults and shows the problem at the top of the window until you fix it.
 
@@ -45,5 +55,5 @@ Hide a panel for good with `hide-panels`, or for this Mac with **Hide … panel*
 
 ## Other settings
 
-- **Shell integration:** set `NEODEX_SHELL_INTEGRATION=0` in your environment to start zsh without neoDEX's hooks.
+- **Shell integration:** set `NEODEX_SHELL_INTEGRATION=0` in your environment to start zsh, bash or fish without neoDEX's hooks.
 - **Other preferences:** theme, terminal text size, pinned folders and hidden panels chosen in the app are remembered in the app's own storage, not in this file.

@@ -1,13 +1,15 @@
 # Integrations
 
-## Claude Code permission popup
+## Claude Code and Codex permission popup
 
-When Claude Code asks for permission, neoDEX can show the request as a popup:
+When Claude Code or Codex asks for permission, neoDEX can show the request as a popup:
 
 - **⌘↩** allows it.
 - **esc** denies it.
 - If you answer in the terminal instead, the popup closes on its own.
-- If neoDEX is closed, or nobody answers within 9 minutes, Claude Code falls back to its own prompt.
+- If neoDEX is closed, or nobody answers within 9 minutes, the agent falls back to its own prompt.
+
+### Claude Code
 
 Add a `PermissionRequest` hook to `~/.claude/settings.json`:
 
@@ -30,10 +32,35 @@ Add a `PermissionRequest` hook to `~/.claude/settings.json`:
 }
 ```
 
-How it works:
+### Codex
+
+Codex uses the same hook format. Add this to `~/.codex/hooks.json`, then run `/hooks` in Codex once to review and trust it (Codex doesn't run untrusted hooks):
+
+```json
+{
+  "hooks": {
+    "PermissionRequest": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "curl -s --max-time 600 -X POST http://127.0.0.1:47821/hooks/codex/permission -H \"Content-Type: application/json\" --data-binary \"@-\"",
+            "timeout": 600
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Codex only asks for commands that need approval (a sandbox escalation, network access, an edit outside the workspace), so the popup appears for those.
+
+### How it works
 
 - The hook POSTs the request to neoDEX and waits.
-- neoDEX answers with Claude Code's hook decision JSON, or with nothing, which hands the decision back to Claude Code.
+- neoDEX answers with the hook decision JSON, or with nothing, which hands the decision back to the agent.
 - While a request waits, the Dock icon bounces if neoDEX isn't focused.
 
 ## Claude usage

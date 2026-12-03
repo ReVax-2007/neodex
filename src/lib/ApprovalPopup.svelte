@@ -60,6 +60,7 @@
   function summary(r: Req): { label: string; value: string } {
     const i = r.input ?? {};
     if (typeof i.command === "string") return { label: "Command", value: i.command };
+    if (Array.isArray(i.command)) return { label: "Command", value: i.command.join(" ") };
     if (typeof i.file_path === "string") return { label: "File", value: i.file_path };
     if (typeof i.url === "string") return { label: "URL", value: i.url };
     if (typeof i.pattern === "string") return { label: "Pattern", value: i.pattern };

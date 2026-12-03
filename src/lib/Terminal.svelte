@@ -6,15 +6,18 @@
   import { SearchAddon, type ISearchOptions } from "@xterm/addon-search";
   import { WebLinksAddon } from "@xterm/addon-web-links";
   import { SerializeAddon } from "@xterm/addon-serialize";
+  import { Unicode11Addon } from "@xterm/addon-unicode11";
+  import { ImageAddon } from "@xterm/addon-image";
   import { Channel, invoke } from "@tauri-apps/api/core";
   import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
   import { listen } from "@tauri-apps/api/event";
   import { terminalTheme } from "./themes";
   import { session, ui } from "./state.svelte";
   import {
-    activeTab, clearSeen, closePane, focusPane, isVisible, isWatched, noteDir, noteOutput, takeRestored, termFont, terms, views,
+    activeTab, clearSeen, closePane, focusPane, isVisible, isWatched, noteDir, noteOutput, takeRestored, termFont, termOpts, terms, views,
   } from "./terms.svelte";
   import Icon from "./Icon.svelte";
+  import { confirm } from "./confirm.svelte";
   import "@xterm/xterm/css/xterm.css";
 
   // One pane: an xterm and its shell. Also tracks what the pane is doing for the tab badges:
@@ -68,6 +71,22 @@
     term.options.fontFamily = family;
     if (host.clientWidth && host.clientHeight) fit?.fit();
   });
+
+  // Cursor, scrollback and ⌥ behaviour from the config file.
+  $effect(() => {
+    const o = { cursorStyle: termOpts.cursorStyle, cursorBlink: termOpts.cursorBlink, scrollback: termOpts.scrollback, macOptionIsMeta: termOpts.optionAsAlt };
+    if (!ready || !term) return;
+    for (const [k, v] of Object.entries(o) as [keyof typeof o, never][]) if (term.options[k] !== v) term.options[k] = v;
+  });
+
+  /** A short message over the pane ("Copied 12 lines"). */
+  let flash = $state("");
+  let flashTimer: ReturnType<typeof setTimeout> | undefined;
+  function showFlash(text: string) {
+    flash = text;
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => (flash = ""), 1600);
+  }
 
   // Take keyboard focus when this becomes the focused pane of the visible tab.
   $effect(() => {
@@ -174,9 +193,10 @@
       fontFamily: termFont.family,
       fontSize: termFont.size,
       lineHeight: 1.1,
-      cursorBlink: true,
-      scrollback: 10_000,
-      macOptionIsMeta: true,
+      cursorStyle: termOpts.cursorStyle,
+      cursorBlink: termOpts.cursorBlink,
+      scrollback: termOpts.scrollback,
+      macOptionIsMeta: termOpts.optionAsAlt,
       allowProposedApi: true,
       theme: terminalTheme(ui.theme),
     }));
@@ -187,6 +207,11 @@
     search.onDidChangeResults(({ resultIndex, resultCount }) => (results = { index: resultIndex, count: resultCount }));
     const serializer = new SerializeAddon();
     t.loadAddon(serializer);
+    // Emoji and other wide characters take two cells, as the shell and lsd/starship expect.
+    t.loadAddon(new Unicode11Addon());
+    t.unicode.activeVersion = "11";
+    // Pictures in the terminal: iTerm2's inline images (imgcat) and Sixel.
+    t.loadAddon(new ImageAddon({ storageLimit: 64 }));
     // Links: ⌘-click opens http(s) URLs in the default browser; a plain click still selects.
     t.loadAddon(new WebLinksAddon(
       (e, uri) => {
@@ -252,6 +277,25 @@
       });
     };
 
+    // ── Output of the last command: from where 133;C found the cursor to where 133;D did ──
+    // Shells send C after the newline that ends the command line; if one sends it before,
+    // skip the rest of that line.
+    let outStart: IMarker | undefined, outEnd: IMarker | undefined, outStartSkip = 0, outEndX = 0;
+    const lastOutput = (): string | null => {
+      if (!outStart || !outEnd || outStart.isDisposed || outEnd.isDisposed) return null;
+      const buf = t.buffer.active;
+      const lines: string[] = [];
+      for (let y = outStart.line + outStartSkip; y <= outEnd.line; y++) {
+        const line = buf.getLine(y);
+        if (!line) break;
+        const text = line.translateToString(true, 0, y === outEnd.line ? outEndX : undefined);
+        if (line.isWrapped && lines.length) lines[lines.length - 1] += text;
+        else lines.push(text);
+      }
+      while (lines.length && !lines.at(-1)) lines.pop();
+      return lines.join("\n");
+    };
+
     views.set(paneId, {
       term: t,
       focus: () => t.focus(),
@@ -259,6 +303,16 @@
       findStep,
       scrollback,
       activeAt: () => activeAt,
+      clear: () => { t.clear(); noteOutput(); },
+      copyLastOutput: () => {
+        const out = lastOutput();
+        if (out === null) return showFlash(integrated ? "No finished command yet" : "Needs shell integration (zsh, bash or fish)");
+        if (!out) return showFlash("The last command printed nothing");
+        const n = out.split("\n").length;
+        navigator.clipboard.writeText(out)
+          .then(() => showFlash(`Copied ${n} line${n === 1 ? "" : "s"} of output`))
+          .catch(() => showFlash("Couldn't copy to the clipboard"));
+      },
     });
     ready = true;
 
@@ -364,8 +418,29 @@
         }
         return false;
       }
-      return !["f", "g", "=", "+", "-", "0"].includes(e.key.toLowerCase());
+      if (e.key === "Enter" && e.shiftKey) return false; // ⇧⌘↩ zooms the pane
+      return !["f", "g", "=", "+", "-", "0", "k", "a"].includes(e.key.toLowerCase());
     });
+
+    // Copy on select (config).
+    t.onSelectionChange(() => {
+      if (termOpts.copyOnSelect && t.hasSelection()) navigator.clipboard.writeText(t.getSelection()).catch(() => {});
+    });
+
+    // Paste protection: several lines into a shell without bracketed paste would run each line
+    // as it arrives. Ask first, showing what would run.
+    host.addEventListener("paste", (e) => {
+      const text = e.clipboardData?.getData("text/plain") ?? "";
+      if (!termOpts.pasteProtection || t.modes.bracketedPasteMode || !/[\r\n]/.test(text.replace(/[\r\n]+$/, ""))) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const lines = text.replace(/[\r\n]+$/, "").split(/\r\n|\r|\n/);
+      confirm({
+        title: `Paste ${lines.length} lines?`,
+        detail: lines.length > 40 ? [...lines.slice(0, 40), `… and ${lines.length - 40} more`].join("\n") : lines.join("\n"),
+        ok: "Paste",
+      }).then((ok) => { if (ok) t.paste(text); t.focus(); });
+    }, true);
 
     t.onData((data) => {
       if (id === undefined) return;
@@ -419,11 +494,13 @@
         running = false;
       } else if (kind === "C") {
         running = true;
+        if (t.buffer.active.type === "normal") { outStart?.dispose(); outEnd?.dispose(); outEnd = undefined; outStart = t.registerMarker(0); outStartSkip = t.buffer.active.cursorX > 0 ? 1 : 0; }
         if (p) p.startedAt = Date.now();
         setTimeout(() => running && alive && poll(), 300); // name the program
       } else if (kind === "D") {
         const code = Number(arg) || 0;
         lastExit = code;
+        if (outStart && !outEnd && t.buffer.active.type === "normal") { outEnd = t.registerMarker(0); outEndX = t.buffer.active.cursorX; }
         if (running && p) {
           const took = Date.now() - p.startedAt;
           if (took >= NOTEWORTHY_MS) {
@@ -463,6 +540,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="wrap" onmousedown={() => focusPane(paneId)}>
   <div class="term" bind:this={host}></div>
+  {#if flash}<div class="flash" role="status">{flash}</div>{/if}
   {#if finding}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div class="find" role="search" onmousedown={(e) => e.stopPropagation()}>
@@ -487,6 +565,12 @@
   .term :global(.prompt-failed) {
     width: 3px !important; margin-left: -6px; border-radius: 1px; background: var(--danger);
   }
+  .flash {
+    position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 10; pointer-events: none;
+    padding: 4px 10px; background: var(--bg); border: 1px solid var(--accent); color: var(--accent);
+    font: var(--fs-meta) var(--label); animation: fade .15s var(--ease-out);
+  }
+  @keyframes fade { from { opacity: 0; } }
   .find {
     position: absolute; top: 8px; right: 18px; z-index: 10; display: flex; align-items: center; gap: 2px;
     padding: 3px; background: var(--bg); border: 1px solid var(--line-hi); box-shadow: 0 4px 16px rgba(0, 0, 0, .35);

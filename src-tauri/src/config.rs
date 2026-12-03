@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// Panels that `hide-panels` can name.
 pub const PANELS: [&str; 7] = ["battery", "processes", "network", "commands", "tasks", "claude", "this-mac"];
@@ -26,6 +26,26 @@ const TEMPLATE: &str = r##"# neoDEX settings. Saved changes apply within a coupl
 
 # Panels to hide: battery, processes, network, commands, tasks, claude, this-mac
 # hide-panels = ["battery"]
+
+# Cursor: "block", "bar" or "underline", and whether it blinks.
+# cursor-style = "block"
+# cursor-blink = true
+
+# Lines of scrollback each pane keeps (1000 to 100000).
+# scrollback-lines = 10000
+
+# Copy selected text to the clipboard as soon as you select it.
+# copy-on-select = false
+
+# Use ⌥ as Meta/Alt (⌥B, ⌥F… for word jumps). Set false to type ⌥ characters such as € or #.
+# option-as-alt = true
+
+# Ask before pasting several lines into a shell that would run each line straight away.
+# paste-protection = true
+
+# A system-wide shortcut that shows or hides neoDEX from any app, for example "Ctrl+`",
+# "Alt+Space" or "CmdOrCtrl+Shift+Space".
+# toggle-hotkey = "Ctrl+`"
 "##;
 
 #[derive(Deserialize, Serialize, Default, Clone, Debug, PartialEq)]
@@ -35,7 +55,16 @@ pub struct Config {
     pub font_family: Option<String>,
     pub font_size: Option<f32>,
     pub hide_panels: Vec<String>,
+    pub cursor_style: Option<String>,
+    pub cursor_blink: Option<bool>,
+    pub scrollback_lines: Option<u32>,
+    pub copy_on_select: Option<bool>,
+    pub option_as_alt: Option<bool>,
+    pub paste_protection: Option<bool>,
+    pub toggle_hotkey: Option<String>,
 }
+
+pub const CURSOR_STYLES: [&str; 3] = ["block", "bar", "underline"];
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -73,10 +102,20 @@ pub fn parse(text: &str) -> Result<Config, String> {
             PANELS.join(", ")
         ));
     }
+    if let Some(st) = c.cursor_style.as_deref().filter(|s| !CURSOR_STYLES.contains(s)) {
+        return Err(format!("cursor-style: \"{st}\" isn't one of {}", CURSOR_STYLES.join(", ")));
+    }
+    if let Some(n) = c.scrollback_lines.filter(|n| !(1000..=100_000).contains(n)) {
+        return Err(format!("scrollback-lines must be between 1000 and 100000, not {n}"));
+    }
+    if let Some(k) = &c.toggle_hotkey {
+        k.parse::<tauri_plugin_global_shortcut::Shortcut>()
+            .map_err(|e| format!("toggle-hotkey: \"{k}\" isn't a shortcut neoDEX understands ({e})"))?;
+    }
     Ok(c)
 }
 
-fn read() -> ConfigState {
+pub fn read() -> ConfigState {
     let p = path();
     let (exists, config, error) = match std::fs::read_to_string(&p) {
         Ok(text) => match parse(&text) {
@@ -110,8 +149,10 @@ pub fn config_create() -> Result<String, String> {
     Ok(p.to_string_lossy().into_owned())
 }
 
-/// Emit `config-changed` whenever the file is created, edited or removed.
+/// Emit `config-changed` whenever the file is created, edited or removed, and keep the
+/// toggle hotkey in step with it.
 pub fn spawn_watcher(app: AppHandle) {
+    set_hotkey(&app, read().config.toggle_hotkey.as_deref());
     std::thread::spawn(move || {
         let stamp = || std::fs::metadata(path()).and_then(|m| m.modified()).ok();
         let mut last: Option<SystemTime> = stamp();
@@ -120,10 +161,61 @@ pub fn spawn_watcher(app: AppHandle) {
             let now = stamp();
             if now != last {
                 last = now;
-                let _ = app.emit("config-changed", read());
+                let state = read();
+                // A file with an error keeps the hotkey that was working.
+                if state.error.is_none() {
+                    set_hotkey(&app, state.config.toggle_hotkey.as_deref());
+                }
+                let _ = app.emit("config-changed", state);
             }
         }
     });
+}
+
+// ── Toggle hotkey ───────────────────────────────────────────────────────────────────
+
+/// The registered `toggle-hotkey`, as written in the file.
+static HOTKEY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn set_hotkey(app: &AppHandle, key: Option<&str>) {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let mut current = HOTKEY.lock().unwrap();
+    if current.as_deref() == key {
+        return;
+    }
+    let gs = app.global_shortcut();
+    if let Some(old) = current.take() {
+        let _ = gs.unregister(old.as_str());
+    }
+    if let Some(k) = key {
+        match gs.register(k) {
+            Ok(()) => *current = Some(k.to_string()),
+            // Usually another app owns the shortcut.
+            Err(e) => {
+                let _ = app.emit("config-notice", format!("toggle-hotkey \"{k}\" couldn't be registered: {e}"));
+            }
+        }
+    }
+}
+
+/// The hotkey's action: bring neoDEX to the front, or hide it when it already is.
+pub fn toggle_window(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("main") else { return };
+    let front = w.is_visible().unwrap_or(false)
+        && !w.is_minimized().unwrap_or(false)
+        && w.is_focused().unwrap_or(false);
+    if front {
+        #[cfg(target_os = "macos")]
+        let _ = app.hide(); // hands focus back to the app you were in
+        #[cfg(not(target_os = "macos"))]
+        let _ = w.hide();
+    } else {
+        #[cfg(target_os = "macos")]
+        let _ = app.show();
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
 }
 
 // ── Extra themes ────────────────────────────────────────────────────────────────────
@@ -216,6 +308,14 @@ mod tests {
         assert_eq!(c.theme.as_deref(), Some("ghostty:Kanagawa Wave"));
         assert_eq!(c.font_size, Some(14.0));
         assert_eq!(c.hide_panels, vec!["battery", "this-mac"]);
+        let c = parse(
+            "cursor-style = \"bar\"\ncursor-blink = false\nscrollback-lines = 50000\ncopy-on-select = true\noption-as-alt = false\npaste-protection = false\ntoggle-hotkey = \"Ctrl+`\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.cursor_style.as_deref(), Some("bar"));
+        assert_eq!(c.scrollback_lines, Some(50_000));
+        assert_eq!(c.option_as_alt, Some(false));
+        assert_eq!(c.toggle_hotkey.as_deref(), Some("Ctrl+`"));
     }
 
     #[test]
@@ -224,6 +324,9 @@ mod tests {
         assert!(parse("hide-panels = [\"clock\"]").unwrap_err().contains("unknown panel"));
         assert!(parse("colour = \"red\"").is_err()); // unknown key: likely a typo
         assert!(parse("theme = ").is_err());
+        assert!(parse("cursor-style = \"beam\"").unwrap_err().contains("cursor-style"));
+        assert!(parse("scrollback-lines = 50").unwrap_err().contains("scrollback-lines"));
+        assert!(parse("toggle-hotkey = \"Ctrl+Nope\"").unwrap_err().contains("toggle-hotkey"));
     }
 
     #[test]

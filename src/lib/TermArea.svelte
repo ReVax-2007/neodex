@@ -29,15 +29,18 @@
 <div class="area" bind:this={area}>
   {#each terms.tabs as tab (tab.id)}
     {@const g = geometry(tab.layout)}
-    {@const multi = g.panes.length > 1}
+    {@const zoomed = g.panes.some((p) => p.id === tab.zoomed) ? tab.zoomed : null}
+    {@const multi = g.panes.length > 1 && zoomed === null}
     <div class="tab" class:hidden={!visible || terms.active !== tab.id}>
       {#each g.panes as p (p.id)}
-        <div class="pane" class:focused={multi && tab.focus === p.id}
-          style:left="{p.x}%" style:top="{p.y}%" style:width="{p.w}%" style:height="{p.h}%">
+        {@const z = zoomed === p.id}
+        <div class="pane" class:focused={multi && tab.focus === p.id} class:hidden={zoomed !== null && !z}
+          style:left="{z ? 0 : p.x}%" style:top="{z ? 0 : p.y}%" style:width="{z ? 100 : p.w}%" style:height="{z ? 100 : p.h}%">
           <Terminal paneId={p.id} />
         </div>
       {/each}
-      {#each g.dividers as d}
+      {#if zoomed !== null}<div class="zoom-note">ZOOMED · ⇧⌘↩</div>{/if}
+      {#each zoomed === null ? g.dividers : [] as d}
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div class="divider {d.node.dir}" style:left="{d.x}%" style:top="{d.y}%"
           style:width={d.node.dir === "row" ? null : `${d.w}%`} style:height={d.node.dir === "row" ? `${d.h}%` : null}
@@ -53,6 +56,11 @@
   .tab.hidden { visibility: hidden; pointer-events: none; }
   .pane { position: absolute; overflow: hidden; border: 1px solid transparent; }
   .pane.focused { border-color: var(--line-hi); }
+  .pane.hidden { visibility: hidden; pointer-events: none; }
+  .zoom-note {
+    position: absolute; right: 14px; bottom: 6px; z-index: 3; pointer-events: none;
+    font: var(--fs-label) var(--label); letter-spacing: .08em; color: var(--muted);
+  }
   .divider { position: absolute; z-index: 2; }
   .divider::after { content: ""; position: absolute; background: var(--line); }
   .divider.row { width: 7px; margin-left: -3px; cursor: col-resize; }
