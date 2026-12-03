@@ -38,7 +38,7 @@ npm run build:app
 npm run install:cli
 ```
 
-`build:app` produces `src-tauri/target/release/bundle/macos/neoDEX.app`, which `neo` runs from there. To install it in `/Applications` instead, run `npm run build:dmg` and drag neoDEX from the DMG in `src-tauri/target/release/bundle/dmg/`. `neo` uses the repo's build if there is one, otherwise `/Applications/neoDEX.app`.
+`build:app` produces `src-tauri/target/release/bundle/macos/neoDEX.app`, which `neo` runs from there. `npm run install:app` builds it and also copies it to `/Applications`, so opening neoDEX from Launchpad, Spotlight or the Dock runs the same version as `neo`. Run it again after pulling changes, or the copy in Applications stays on the old version. `npm run build:dmg` makes a DMG to install it on another Mac. `neo` uses the repo's build if there is one, otherwise `/Applications/neoDEX.app`.
 
 The build isn't signed with an Apple Developer ID, so on another Mac Gatekeeper blocks it the first time; right-click the app and choose Open.
 

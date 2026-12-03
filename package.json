@@ -11,6 +11,7 @@
     "tauri": "tauri",
     "build:app": "tauri build --bundles app",
     "install:cli": "sh scripts/install-cli.sh",
+    "install:app": "tauri build --bundles app && rm -rf /Applications/neoDEX.app && ditto src-tauri/target/release/bundle/macos/neoDEX.app /Applications/neoDEX.app",
     "test": "vitest run",
     "build:dmg": "tauri build --bundles dmg"
   },
