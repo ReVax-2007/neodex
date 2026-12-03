@@ -12,9 +12,10 @@
   import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
   import { listen } from "@tauri-apps/api/event";
   import { terminalTheme } from "./themes";
-  import { session, ui } from "./state.svelte";
+  import { openFile, session, ui } from "./state.svelte";
+  import { findPaths, resolvePath } from "./paths";
   import {
-    activeTab, clearSeen, closePane, focusPane, isVisible, isWatched, noteDir, noteOutput, takeRestored, termFont, termOpts, terms, views,
+    activeTab, clearSeen, closePane, focusPane, home, leaves, tabOf, tabTitle, isVisible, isWatched, noteDir, noteOutput, takeRestored, termFont, termOpts, terms, views,
   } from "./terms.svelte";
   import Icon from "./Icon.svelte";
   import { confirm } from "./confirm.svelte";
@@ -79,6 +80,22 @@
     for (const [k, v] of Object.entries(o) as [keyof typeof o, never][]) if (term.options[k] !== v) term.options[k] = v;
   });
 
+  /** The visual bell: the pane's edge flashes briefly. */
+  let bell = $state(false);
+
+  /** An OSC 8 link: web pages in the browser, file:// in a tab (or Finder for folders). */
+  function openUri(uri: string) {
+    if (/^https?:\/\//i.test(uri)) return void invoke("open_path", { path: uri }).catch(() => {});
+    const m = /^file:\/\/[^/]*(\/[^#?]*)/i.exec(uri);
+    if (!m) return;
+    let path: string;
+    try { path = decodeURIComponent(m[1]); } catch { return; }
+    invoke<(string | null)[]>("path_kinds", { paths: [path] }).then(([kind]) => {
+      if (kind === "file") openFile(path);
+      else if (kind === "dir") invoke("open_path", { path }).catch(() => {});
+    }).catch(() => {});
+  }
+
   /** A short message over the pane ("Copied 12 lines"). */
   let flash = $state("");
   let flashTimer: ReturnType<typeof setTimeout> | undefined;
@@ -96,8 +113,14 @@
     }
   });
 
-  function bounce() {
-    if (!document.hasFocus()) getCurrentWindow().requestUserAttention(UserAttentionType.Informational).catch(() => {});
+  /** While neoDEX is in the background: bounce the Dock icon and post a notification. */
+  function bounce(note: string) {
+    if (document.hasFocus()) return;
+    getCurrentWindow().requestUserAttention(UserAttentionType.Informational).catch(() => {});
+    if (!termOpts.notifications) return;
+    const p = terms.panes[paneId];
+    const where = p ? tabTitle(tabOf(paneId) ?? { id: 0, name: "", layout: { pane: paneId }, focus: paneId }) : "neoDEX";
+    invoke("notify", { title: `neoDEX · ${where}`, body: note }).catch(() => {});
   }
 
   function alert(kind: "done" | "attention", note: string) {
@@ -105,7 +128,7 @@
     if (!p || isWatched(paneId)) return;
     if (p.alert !== "attention") p.alert = kind; // attention outranks done
     p.note = note;
-    if (kind === "attention") bounce();
+    if (kind === "attention") bounce(note);
   }
 
   /** `a` mixed toward `b` by `t` (both #rrggbb); decorations need opaque hex colours. */
@@ -222,6 +245,44 @@
         leave: () => { host.title = ""; },
       },
     ));
+    // OSC 8 hyperlinks (ls --hyperlink, delta, compilers): ⌘-click, like plain URLs.
+    t.options.linkHandler = {
+      activate: (e, uri) => { if (e.metaKey) openUri(uri); },
+      hover: (_e, uri) => { host.title = `⌘-click to open ${uri}`; },
+      leave: () => { host.title = ""; },
+      allowNonHttpProtocols: true,
+    };
+    // File paths in the output (src/lib/foo.ts:42, ~/notes.md, /etc/hosts): ⌘-click opens a
+    // file in a tab here, at the line if one is given, and a folder in Finder.
+    t.registerLinkProvider({
+      provideLinks(y, done) {
+        const line = t.buffer.active.getLine(y - 1);
+        if (!line) return done(undefined);
+        const text = line.translateToString(true);
+        const found = findPaths(text);
+        if (!found.length) return done(undefined);
+        const base = terms.panes[paneId]?.cwd || "";
+        const abs = found.map((f) => resolvePath(f.path, base, home()));
+        invoke<(string | null)[]>("path_kinds", { paths: abs })
+          .then((kinds) => done(found.flatMap((f, i) => {
+            const kind = kinds[i];
+            if (!kind) return [];
+            return [{
+              range: { start: { x: f.start + 1, y }, end: { x: f.end, y } },
+              text: f.text,
+              decorations: { underline: true, pointerCursor: true },
+              activate: (e: MouseEvent) => {
+                if (!e.metaKey) return;
+                if (kind === "file") openFile(abs[i], f.line);
+                else invoke("open_path", { path: abs[i] }).catch(() => {});
+              },
+              hover: () => { host.title = `⌘-click to open ${abs[i]}${f.line ? ` at line ${f.line}` : ""}`; },
+              leave: () => { host.title = ""; },
+            }];
+          })))
+          .catch(() => done(undefined));
+      },
+    });
     t.open(host);
     try {
       const gl = new WebglAddon();
@@ -325,6 +386,7 @@
     /** Host of the first OSC 7: later ones from other hosts (an ssh session) are ignored. */
     let cwdHost: string | undefined;
     let outputSincePoll = false;
+    let titleWhileRunning = false;
 
     const setCwd = (cwd: string) => {
       const p = terms.panes[paneId];
@@ -348,8 +410,9 @@
       if (!s.program && p.program) {
         const took = Date.now() - p.startedAt;
         if (took >= NOTEWORTHY_MS) {
-          alert("done", `${p.program} finished after ${Math.round(took / 1000)}s`);
-          if (took >= BOUNCE_MS) bounce();
+          const note = `${p.program} finished after ${Math.round(took / 1000)}s`;
+          alert("done", note);
+          if (took >= BOUNCE_MS) bounce(note);
         }
       }
       p.program = s.program;
@@ -410,7 +473,9 @@
     // ⌘↑ / ⌘↓ jump between prompts. Find and font-size shortcuts are handled by the app (or
     // the menu); keep xterm from sending them to the shell as escape sequences.
     t.attachCustomKeyEventHandler((e) => {
-      if (!e.metaKey || e.ctrlKey || e.altKey) return true;
+      if (!e.metaKey) return true;
+      // ⌥⌘ / ⌃⌘ arrows move between and resize panes, ⌥⌘I broadcasts, ⌃⌘0 equalizes: the app's.
+      if (e.ctrlKey || e.altKey) return !(/^Arrow/.test(e.key) || (e.altKey && e.code === "KeyI") || (e.ctrlKey && e.key === "0"));
       if (e.key === "ArrowUp" || e.key === "ArrowDown") {
         if (e.type === "keydown" && !e.shiftKey) {
           e.preventDefault();
@@ -445,6 +510,14 @@
     t.onData((data) => {
       if (id === undefined) return;
       invoke("pty_write", { id, data }).catch(() => {});
+      // Broadcast: the same keys to the tab's other panes.
+      const tab = tabOf(paneId);
+      if (tab?.broadcast) {
+        for (const other of leaves(tab.layout)) {
+          const pty = other !== paneId ? terms.panes[other]?.pty : undefined;
+          if (pty !== undefined) invoke("pty_write", { id: pty, data }).catch(() => {});
+        }
+      }
       // After Enter, pick up `cd` quickly (integrated shells report it themselves) and refresh
       // the file panel once the command has run.
       if (data.includes("\r")) {
@@ -453,7 +526,20 @@
       }
     });
     t.onResize(({ cols, rows }) => id !== undefined && invoke("pty_resize", { id, cols, rows }).catch(() => {}));
-    t.onBell(() => alert("attention", "Bell"));
+    t.onBell(() => {
+      alert("attention", "Bell");
+      bell = false;
+      requestAnimationFrame(() => (bell = true));
+      setTimeout(() => (bell = false), 250);
+    });
+    // Titles programs set (OSC 0 / 2). One set while a command runs (vim, ssh) is dropped
+    // when it ends, unless the shell sets its own.
+    t.onTitleChange((title) => {
+      const p = terms.panes[paneId];
+      if (!p) return;
+      p.title = title.trim().slice(0, 80);
+      titleWhileRunning = running;
+    });
     // Desktop notifications from programs: OSC 9 (iTerm2), OSC 777 notify (Ghostty, urxvt), OSC 99 (kitty).
     t.parser.registerOscHandler(9, (d) => {
       if (/^4;/.test(d)) return true; // OSC 9;4 is a progress report, not a notification
@@ -505,12 +591,14 @@
           const took = Date.now() - p.startedAt;
           if (took >= NOTEWORTHY_MS) {
             const what = p.program ?? "Command";
-            alert("done", `${what} ${code ? `failed (exit ${code})` : "finished"} after ${Math.round(took / 1000)}s`);
-            if (took >= BOUNCE_MS) bounce();
+            const note = `${what} ${code ? `failed (exit ${code})` : "finished"} after ${Math.round(took / 1000)}s`;
+            alert("done", note);
+            if (took >= BOUNCE_MS) bounce(note);
           }
         }
         running = false;
-        if (p) p.program = null;
+        if (p) { p.program = null; if (titleWhileRunning) p.title = ""; }
+        titleWhileRunning = false;
       }
       return true;
     });
@@ -538,7 +626,7 @@
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="wrap" onmousedown={() => focusPane(paneId)}>
+<div class="wrap" class:bell class:broadcast={tabOf(paneId)?.broadcast} onmousedown={() => focusPane(paneId)}>
   <div class="term" bind:this={host}></div>
   {#if flash}<div class="flash" role="status">{flash}</div>{/if}
   {#if finding}
@@ -560,6 +648,9 @@
   /* Padding goes here, not on .term: the fit addon sizes rows and columns from .term's
      height and width, which with border-box would include the padding and clip the last row. */
   .wrap { position: relative; width: 100%; height: 100%; min-height: 0; padding: 6px 8px; }
+  .wrap::after { content: ""; position: absolute; inset: 0; pointer-events: none; border: 2px solid transparent; transition: border-color .25s; }
+  .wrap.bell::after { border-color: var(--warn); transition: none; }
+  .wrap.broadcast::after { border-color: var(--danger); border-style: dashed; }
   .term { width: 100%; height: 100%; }
   /* A prompt whose previous command failed: a short red bar in the left padding. */
   .term :global(.prompt-failed) {

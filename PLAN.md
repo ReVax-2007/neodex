@@ -44,6 +44,12 @@ Using neoDEX: [README.md](README.md). Settings and themes: [docs/configuration.m
 | Paste protection for multi-line pastes | Dec 3 batch |
 | Unicode 11 widths, inline images (imgcat, Sixel) | Dec 3 batch |
 | Config: cursor style and blink, scrollback lines, copy-on-select, ⌥ as Alt, paste protection, global show/hide hotkey | Dec 3 batch |
+| ⌘-click file paths (opens at the line), OSC 8 hyperlinks | Dec 3, second batch |
+| Tab titles from programs (OSC 0 / 2) | Dec 3, second batch |
+| Reopen closed tab (⇧⌘T) | Dec 3, second batch |
+| Pane focus by direction (⌥⌘ arrows), resize (⌃⌘ arrows), equalize (⌃⌘0) | Dec 3, second batch |
+| Broadcast input to all panes in a tab (⌥⌘I) | Dec 3, second batch |
+| macOS notifications, visual bell | Dec 3, second batch |
 
 ## Open questions
 

@@ -72,6 +72,8 @@ export function createBackend(opts: PreviewOptions) {
       else if (name === "pwd") out(sh.cwd + "\r\n");
       else if (name === "clear") out("\x1b[H\x1b[2J");
       else if (name === "bell") out("\x07");
+      else if (name === "title") out(`\x1b]2;${rest.join(" ")}\x07`);
+      else if (name === "link") out(`\x1b]8;;https://example.com\x07example link\x1b]8;;\x07\r\n`);
       else if (name === "notify") out(`\x1b]9;${rest.join(" ") || "Claude needs your input"}\x07`);
       else if (name === "sleep") {
         sh.program = "sleep";
@@ -276,6 +278,13 @@ export function createBackend(opts: PreviewOptions) {
         return enc.encode(text).buffer;
       }
       case "open_path": console.info("[preview] open externally:", args.path); return null;
+      case "path_kinds": return (args.paths as string[]).map((p) => {
+        if (files[p] !== undefined) return "file";
+        const slash = p.lastIndexOf("/");
+        const e = entriesOf(p.slice(0, slash) || "/").find((x) => x.name === p.slice(slash + 1));
+        return e ? (e.isDir ? "dir" : "file") : null;
+      });
+      case "notify": console.info("[preview] notification:", args.title, args.body); return null;
       case "config_get":
         return { path: "/Users/neo/.config/neodex/config.toml", exists: !!opts.configError, config: { hidePanels: [] },
           error: opts.configError ? "unknown field `colour`, expected one of `theme`, `font-family`, `font-size`, `hide-panels`" : null };

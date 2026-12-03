@@ -28,7 +28,7 @@
   import { isOverdue, taskStore, watchTasks } from "./lib/tasks.svelte";
   import {
     setConfigFont, closeCurrent, closeTab, cyclePane, focusedPane, newTab, restore, save, saveScrollback, selectTab, snapshot, split, tabNotes, tabState,
-    tabTitle, termOpts, terms, toggleZoom, views, zoomFont,
+    tabTitle, termOpts, terms, toggleZoom, views, zoomFont, reopenClosed, toggleBroadcast, equalize, focusDir, resizePane,
   } from "./lib/terms.svelte";
   import { serveCli } from "./lib/cli";
 
@@ -43,6 +43,7 @@
       Object.assign(termOpts, {
         cursorStyle: c.cursorStyle ?? "block", cursorBlink: c.cursorBlink ?? true, scrollback: c.scrollbackLines ?? 10_000,
         copyOnSelect: c.copyOnSelect ?? false, optionAsAlt: c.optionAsAlt ?? true, pasteProtection: c.pasteProtection ?? true,
+        notifications: c.notifications ?? true,
       });
       // The file's theme applies at launch and whenever the file changes; the picker can still switch until then.
       if (s.config.theme && s.config.theme !== ui.theme.id) setTheme(s.config.theme).then((err) => (settings.notice = err));
@@ -119,6 +120,9 @@
       case "zoom-pane": if (ui.tab === TERMINAL_TAB) toggleZoom(); break;
       case "clear": if (pane && ui.tab === TERMINAL_TAB) views.get(pane.id)?.clear(); break;
       case "copy-output": if (pane && ui.tab === TERMINAL_TAB) views.get(pane.id)?.copyLastOutput(); break;
+      case "reopen": reopenClosed(); break;
+      case "broadcast": if (ui.tab === TERMINAL_TAB) toggleBroadcast(); break;
+      case "equalize": if (ui.tab === TERMINAL_TAB) equalize(); break;
     }
   }
 
@@ -126,6 +130,7 @@
    *  handled here (default prevented) doesn't reach the menu as well. Keys an editor already
    *  handled (its own ⌘F) are left alone. */
   function menuKey(e: KeyboardEvent): string | null {
+    if (e.ctrlKey && e.key === "0" && !e.shiftKey) return "equalize";
     if (e.ctrlKey || e.defaultPrevented) return null;
     const k = e.key.toLowerCase();
     if (k === "f" && !e.shiftKey && ui.tab === TERMINAL_TAB) return "find";
@@ -137,12 +142,26 @@
     if (k === "enter" && e.shiftKey) return "zoom-pane";
     if (k === "k" && !e.shiftKey && ui.tab === TERMINAL_TAB) return "clear";
     if (k === "a" && e.shiftKey && ui.tab === TERMINAL_TAB) return "copy-output";
+    if (k === "t" && e.shiftKey) return "reopen";
     return null;
   }
 
-  // Shortcuts not in the menu: ⌘1–9 tabs, ⌘] / ⌘[ panes, ⌃⌘F fullscreen.
+  const ARROWS: Record<string, "left" | "right" | "up" | "down"> = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
+
+  // Shortcuts not in the menu: ⌘1–9 tabs, ⌘] / ⌘[ panes, ⌥⌘arrows / ⌃⌘arrows to move between
+  // and resize panes, ⌃⌘F fullscreen.
   async function onKey(e: KeyboardEvent) {
-    if (!e.metaKey || e.altKey) return;
+    if (!e.metaKey) return;
+    const arrow = ARROWS[e.key];
+    if (arrow && !e.shiftKey && ui.tab === TERMINAL_TAB && (e.altKey !== e.ctrlKey)) {
+      e.preventDefault();
+      if (e.altKey) focusDir(arrow); else resizePane(arrow);
+      return;
+    }
+    if (e.altKey) {
+      if (e.code === "KeyI" && !e.ctrlKey && !e.shiftKey) { e.preventDefault(); menuAction("broadcast"); }
+      return;
+    }
     const action = menuKey(e);
     if (action) {
       e.preventDefault();

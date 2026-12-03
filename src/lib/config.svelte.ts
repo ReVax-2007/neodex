@@ -7,6 +7,7 @@ export interface Config {
   theme?: string | null; fontFamily?: string | null; fontSize?: number | null; hidePanels: string[];
   cursorStyle?: "block" | "bar" | "underline" | null; cursorBlink?: boolean | null; scrollbackLines?: number | null;
   copyOnSelect?: boolean | null; optionAsAlt?: boolean | null; pasteProtection?: boolean | null; toggleHotkey?: string | null;
+  notifications?: boolean | null;
 }
 export interface ConfigState { path: string; exists: boolean; config: Config; error: string | null }
 

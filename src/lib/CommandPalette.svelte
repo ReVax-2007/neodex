@@ -7,7 +7,7 @@
   import { PANELS, configPath, isShown, settings, togglePanel } from "./config.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { appsByUse, frequent, openIn, places } from "./places.svelte";
-  import { closeCurrent, cyclePane, focusedPane, newTab, pretty, selectTab, split, tabTitle, terms, toggleZoom, views } from "./terms.svelte";
+  import { closeCurrent, cyclePane, focusedPane, newTab, pretty, selectTab, split, tabTitle, terms, toggleZoom, views, reopenClosed, equalize, toggleBroadcast, activeTab } from "./terms.svelte";
 
   // ⌘⇧P: every action by name, plus jumping to a tab or a recent folder.
   let { open = $bindable(false), onrename }: { open: boolean; onrename: () => void } = $props();
@@ -45,6 +45,9 @@
       { label: "Zoom pane (fill the tab)", hint: "⇧⌘↩", run: toggleZoom },
       { label: "Clear screen and scrollback", hint: "⌘K", run: () => pane && views.get(pane.id)?.clear() },
       { label: "Copy last command output", hint: "⇧⌘A", run: () => pane && views.get(pane.id)?.copyLastOutput() },
+      { label: "Reopen closed tab", hint: "⇧⌘T", run: reopenClosed },
+      { label: "Equalize panes", hint: "⌃⌘0", run: equalize },
+      { label: activeTab()?.broadcast ? "Stop broadcasting input" : "Broadcast input to all panes in this tab", hint: "⌥⌘I", run: toggleBroadcast },
       { label: "Rename tab…", run: onrename },
       { label: "Show tasks", run: () => (ui.tab = TASKS_TAB) },
       { label: ui.terminalOnly ? "Show panels" : "Terminal only (hide panels)", hint: "⌘B", run: toggleTerminalOnly },

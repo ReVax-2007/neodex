@@ -87,6 +87,9 @@ const UI_ITEMS: &[(&str, &str, &str)] = &[
     ("zoom-pane", "Zoom Pane", "CmdOrCtrl+Shift+Enter"),
     ("clear", "Clear Screen and Scrollback", "CmdOrCtrl+K"),
     ("copy-output", "Copy Last Command Output", "CmdOrCtrl+Shift+A"),
+    ("reopen", "Reopen Closed Tab", "CmdOrCtrl+Shift+T"),
+    ("broadcast", "Broadcast Input to Tab", "CmdOrCtrl+Alt+I"),
+    ("equalize", "Equalize Panes", "CmdOrCtrl+Ctrl+0"),
 ];
 
 /// neoDEX's menu. Built by hand rather than from `Menu::default` because two default
@@ -129,6 +132,7 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                     &item("new-tab")?,
                     &item("split-right")?,
                     &item("split-down")?,
+                    &item("reopen")?,
                     &sep()?,
                     &item("close")?,
                 ],
@@ -162,6 +166,8 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                     &item("palette")?,
                     &item("terminal-only")?,
                     &item("zoom-pane")?,
+                    &item("equalize")?,
+                    &item("broadcast")?,
                     &sep()?,
                     &item("next-tab")?,
                     &item("prev-tab")?,
@@ -181,6 +187,19 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             )?,
         ],
     )
+}
+
+/// A macOS notification (a long command finished, a program wants attention) while neoDEX
+/// is in the background.
+#[tauri::command]
+fn notify(app: AppHandle, title: String, body: String) -> Result<(), String> {
+    use tauri_plugin_notification::NotificationExt;
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|e| e.to_string())
 }
 
 /// Where the first terminal should open (see `StartDir`).
@@ -221,6 +240,7 @@ pub fn run() {
                 })
                 .build(),
         )
+        .plugin(tauri_plugin_notification::init())
         .manage(StartDir(start_dir()))
         .manage(pty::Sessions::default())
         .manage(pty::Unsaved::default())
@@ -275,6 +295,8 @@ pub fn run() {
             pty::set_unsaved,
             fs::list_dir,
             fs::open_path,
+            fs::path_kinds,
+            notify,
             fs::folder_apps,
             fs::open_in_app,
             fs::read_text_file,
@@ -295,4 +317,15 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running neoDEX");
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every menu shortcut parses (a bad one would stop the menu, and the app, from starting).
+    #[test]
+    fn menu_accelerators_parse() {
+        for (id, _, accel) in super::UI_ITEMS {
+            assert!(accel.parse::<muda::accelerator::Accelerator>().is_ok(), "{id}: {accel}");
+        }
+    }
 }

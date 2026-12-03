@@ -78,12 +78,17 @@ See [docs/cli.md](docs/cli.md) for every command.
 | ⇧⌘A | Copy the last command's output (needs shell integration) |
 | ⌘1 – ⌘9 | Go to tab (⌘9 is the last tab) |
 | ⌘] / ⌘[ | Next / previous pane |
+| ⌥⌘ arrows | Go to the pane on that side |
+| ⌃⌘ arrows | Move the divider next to the focused pane |
+| ⌃⌘0 | Equalize the panes in the tab |
+| ⌥⌘I | Broadcast: what you type goes to every pane in the tab (red dashed edge), or stop |
+| ⇧⌘T | Reopen the last closed pane or tab, in its folder |
 | ⇧⌘] / ⇧⌘[ | Next / previous tab |
 | ⇧⌘P | Command palette: actions, tabs, themes, folders, open in app |
 | ⌘F, ⌘G / ⇧⌘G | Find in the pane's scrollback, next / previous match |
 | ⌘↑ / ⌘↓ | Jump to the previous / next prompt (needs shell integration) |
 | ⌘= / ⌘- / ⌘0 | Bigger / smaller / default terminal text |
-| ⌘-click | Open a link |
+| ⌘-click | Open a link, or a file path (`src/app.ts:42` opens at line 42; folders open in Finder) |
 | ⌘S | Save the file in the current file tab |
 | ⌘B | Terminal only: hide every panel, or bring them back |
 | ⌃⌘F | Toggle fullscreen |
@@ -123,6 +128,9 @@ In the Tasks tab, Get It Done's keys work: `j` `k` move, `space` completes, `a` 
   - Emoji and other wide characters line up (Unicode 11 widths).
   - Pictures show in the terminal: `imgcat` (iTerm2 inline images) and Sixel.
   - A system-wide hotkey can show or hide neoDEX from any app (`toggle-hotkey`).
+  - Clickable file paths and OSC 8 hyperlinks (`ls --hyperlink`, delta, compilers).
+  - Tab titles follow what programs set (vim's file, ssh's host, your shell theme's title).
+  - macOS notifications when a long command finishes or a program asks for attention while neoDEX is in the background. The pane's edge flashes on a bell.
   - Cursor style, scrollback size, copy-on-select and ⌥ as Alt are set in the config file.
 - **Config file:** `~/.config/neodex/config.toml` sets the theme, terminal font, hidden panels and terminal behaviour, and applies as soon as you save. "Edit config file" in the command palette creates it. See [docs/configuration.md](docs/configuration.md). Panels can also be hidden from the palette.
 

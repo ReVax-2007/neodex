@@ -96,7 +96,7 @@ export const TASKS_TAB = "tasks";
  * requested once; a second request discards the edits (window.confirm() is a no-op in
  * the macOS webview, so confirmation happens in the UI).
  */
-export const tabs = $state<{ files: string[]; dirty: string[]; confirming: string | null }>({ files: [], dirty: [], confirming: null });
+export const tabs = $state<{ files: string[]; dirty: string[]; confirming: string | null; goto: Record<string, number> }>({ files: [], dirty: [], confirming: null, goto: {} });
 
 /** Save functions of the open file viewers, for "Save all" when quitting. Each resolves true once its file has no unsaved edits. */
 export const savers = new Map<string, () => Promise<boolean>>();
@@ -104,7 +104,9 @@ export const savers = new Map<string, () => Promise<boolean>>();
 /** Set while the "unsaved changes" prompt shown on ⌘Q / window close is open. */
 export const quit = $state({ asking: false });
 
-export function openFile(path: string) {
+/** Open a file in a tab (or switch to it), optionally at a line. */
+export function openFile(path: string, line?: number) {
+  if (line) tabs.goto[path] = line;
   if (!tabs.files.includes(path)) tabs.files.push(path);
   ui.tab = path;
 }

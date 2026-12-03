@@ -28,8 +28,23 @@
   let markdown = $state("");
   let editorHost = $state<HTMLDivElement>();
   let view: EditorView | undefined;
+  let editorReady = $state(false);
   let saved = "";
   let disposed = false;
+
+  // Open at a line (⌘-click on `file.ts:42` in the terminal): markdown switches to the editor.
+  $effect(() => {
+    const line = tabs.goto[path];
+    if (!line) return;
+    if (preview) { preview = false; return; }
+    if (!editorReady || !view) return;
+    untrack(() => {
+      delete tabs.goto[path];
+      const l = view!.state.doc.line(Math.min(Math.max(1, line), view!.state.doc.lines));
+      view!.dispatch({ selection: { anchor: l.from }, effects: EditorView.scrollIntoView(l.from, { y: "center" }) });
+      view!.focus();
+    });
+  });
 
   const rendered = $derived(preview ? DOMPurify.sanitize(marked.parse(markdown, { async: false }) as string) : "");
 
@@ -81,6 +96,7 @@
     // Compare future edits against the editor's own copy (it normalises CRLF line endings),
     // so a freshly opened file never shows as modified.
     saved = markdown = view.state.doc.toString();
+    editorReady = true;
     const desc = LanguageDescription.matchFilename(languages, name);
     if (!desc) return;
     const support = await desc.load();

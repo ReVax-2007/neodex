@@ -46,6 +46,10 @@ const TEMPLATE: &str = r##"# neoDEX settings. Saved changes apply within a coupl
 # A system-wide shortcut that shows or hides neoDEX from any app, for example "Ctrl+`",
 # "Alt+Space" or "CmdOrCtrl+Shift+Space".
 # toggle-hotkey = "Ctrl+`"
+
+# macOS notifications when a long command finishes or a program asks for attention while
+# neoDEX is in the background.
+# notifications = true
 "##;
 
 #[derive(Deserialize, Serialize, Default, Clone, Debug, PartialEq)]
@@ -62,6 +66,7 @@ pub struct Config {
     pub option_as_alt: Option<bool>,
     pub paste_protection: Option<bool>,
     pub toggle_hotkey: Option<String>,
+    pub notifications: Option<bool>,
 }
 
 pub const CURSOR_STYLES: [&str; 3] = ["block", "bar", "underline"];

@@ -27,9 +27,12 @@ export interface Pane {
   alert: Alert;
   note: string;
   unread: boolean;
+  /** Title a program set (OSC 0 / 2): vim's file, ssh's host, your shell theme's title. */
+  title: string;
 }
-/** zoomed: a pane shown over the whole tab (⌘⇧↩), until toggled off, split or left. */
-export interface TermTab { id: number; name: string; layout: Layout; focus: number; zoomed?: number | null }
+/** zoomed: a pane shown over the whole tab (⌘⇧↩), until toggled off, split or left.
+ *  broadcast: what you type goes to every pane in the tab (⌥⌘I). */
+export interface TermTab { id: number; name: string; layout: Layout; focus: number; zoomed?: number | null; broadcast?: boolean }
 
 export const terms = $state({
   tabs: [] as TermTab[],
@@ -98,14 +101,15 @@ export function geometry(l: Layout, r: Rect = { x: 0, y: 0, w: 100, h: 100 }) {
 }
 
 const basename = (p: string) => p.replace(/\/+$/, "").split("/").pop() || "/";
-const home = () => terms.panes[1]?.cwd.match(/^\/Users\/[^/]+/)?.[0] ?? "";
+/** The home folder, as seen in the panes' folders ("" until a pane reports one under /Users). */
+export const home = () => Object.values(terms.panes).map((p) => p.cwd.match(/^\/Users\/[^/]+/)?.[0]).find(Boolean) ?? "";
 export const pretty = (p: string) => { const h = home(); return h && p.startsWith(h) ? "~" + p.slice(h.length) : p; };
 
 /** What a tab shows: its name, else the focused pane's program or folder. */
 export function tabTitle(t: TermTab): string {
   if (t.name) return t.name;
   const p = terms.panes[t.focus];
-  return p?.program ?? (p?.cwd ? basename(p.cwd) : "shell");
+  return p?.title || (p?.program ?? (p?.cwd ? basename(p.cwd) : "shell"));
 }
 
 /** The most urgent state among a tab's panes, for its badge. */
@@ -124,7 +128,7 @@ export const isWatched = (pane: number) => isVisible(pane) && activeTab()?.focus
 
 function newPane(startCwd: string | null, run: string | null = null): number {
   const id = nextId++;
-  terms.panes[id] = { id, cwd: startCwd ?? "", startCwd, run, program: null, startedAt: 0, alert: null, note: "", unread: false };
+  terms.panes[id] = { id, cwd: startCwd ?? "", startCwd, run, program: null, startedAt: 0, alert: null, note: "", unread: false, title: "" };
   return id;
 }
 
@@ -159,6 +163,7 @@ export function closePane(pane: number) {
   };
   const rest = remove(tab.layout);
   const cwd = terms.panes[pane]?.cwd || null;
+  remember(cwd, rest ? "" : tab.name);
   delete terms.panes[pane];
   forgetScrollback(pane);
   tab.zoomed = null;
@@ -173,6 +178,23 @@ export function closePane(pane: number) {
   // Never leave the window without a shell (the core quits when the last one exits, unless
   // files are unsaved: then this fresh tab keeps neoDEX usable).
   if (!terms.tabs.length) newTab(cwd);
+}
+
+// ── Reopen closed tab (⇧⌘T): the folder and name of recently closed panes and tabs ──
+const closed: { cwd: string | null; name: string }[] = [];
+function remember(cwd: string | null, name: string) {
+  closed.push({ cwd, name });
+  if (closed.length > 20) closed.shift();
+}
+export const canReopen = () => closed.length > 0;
+/** Open the most recently closed pane or tab again, as a new tab in its folder. */
+export function reopenClosed() {
+  const c = closed.pop();
+  if (!c) return;
+  const id = newTab(c.cwd);
+  const tab = terms.tabs.find((t) => t.id === id);
+  if (tab) tab.name = c.name;
+  focusPane(id);
 }
 
 /** Programs running in these panes, for "close anyway?". */
@@ -195,6 +217,7 @@ export async function closeTab(id: number) {
   const tab = terms.tabs.find((t) => t.id === id);
   if (!tab || !(await okToClose(leaves(tab.layout), "tab"))) return;
   const i = terms.tabs.indexOf(tab);
+  remember(terms.panes[tab.focus]?.cwd || null, tab.name);
   for (const p of leaves(tab.layout)) { delete terms.panes[p]; forgetScrollback(p); }
   terms.tabs.splice(i, 1);
   if (!terms.tabs.length) newTab(null);
@@ -236,6 +259,70 @@ export async function closeCurrent() {
   if (!p || !(await okToClose([p.id], "pane"))) return;
   if (Object.keys(terms.panes).length === 1) invoke("quit_request").catch(() => {});
   else closePane(p.id);
+}
+
+type Arrow = "left" | "right" | "up" | "down";
+
+/** ⌥⌘arrow: focus the pane beside the focused one, judged by where they sit on screen. */
+export function focusDir(dir: Arrow) {
+  const t = activeTab();
+  if (!t) return;
+  const panes = geometry(t.layout).panes;
+  const cur = panes.find((p) => p.id === t.focus);
+  if (!cur) return;
+  const horiz = dir === "left" || dir === "right";
+  const sign = dir === "left" || dir === "up" ? -1 : 1;
+  const cx = cur.x + cur.w / 2, cy = cur.y + cur.h / 2;
+  let best: { id: number; d: number } | null = null;
+  for (const p of panes) {
+    if (p.id === cur.id) continue;
+    // Must lie in that direction and overlap on the other axis.
+    const ahead = horiz
+      ? sign < 0 ? p.x + p.w <= cur.x + 0.01 : p.x >= cur.x + cur.w - 0.01
+      : sign < 0 ? p.y + p.h <= cur.y + 0.01 : p.y >= cur.y + cur.h - 0.01;
+    const overlap = horiz ? p.y < cur.y + cur.h && p.y + p.h > cur.y : p.x < cur.x + cur.w && p.x + p.w > cur.x;
+    if (!ahead || !overlap) continue;
+    const d = Math.hypot(p.x + p.w / 2 - cx, p.y + p.h / 2 - cy);
+    if (!best || d < best.d) best = { id: p.id, d };
+  }
+  if (best) focusPane(best.id);
+}
+
+/** ⌃⌘arrow: move the nearest divider on that axis around the focused pane. */
+export function resizePane(dir: Arrow) {
+  const t = activeTab();
+  if (!t) return;
+  const axis: Dir = dir === "left" || dir === "right" ? "row" : "col";
+  const by = dir === "left" || dir === "up" ? -0.05 : 0.05;
+  // The innermost split of that axis that contains the focused pane.
+  const find = (n: Layout): Exclude<Layout, { pane: number }> | null => {
+    if ("pane" in n) return null;
+    const inner = find(n.a) ?? find(n.b);
+    if (inner) return inner;
+    return n.dir === axis && leaves(n).includes(t.focus) ? n : null;
+  };
+  const node = find(t.layout);
+  if (node) node.ratio = Math.min(0.85, Math.max(0.15, node.ratio + by));
+}
+
+/** Give every pane in the active tab an equal share of its row or column. */
+export function equalize() {
+  const t = activeTab();
+  if (!t) return;
+  const weight = (n: Layout, dir: Dir): number => ("pane" in n || n.dir !== dir ? 1 : weight(n.a, dir) + weight(n.b, dir));
+  const walk = (n: Layout) => {
+    if ("pane" in n) return;
+    const a = weight(n.a, n.dir), b = weight(n.b, n.dir);
+    n.ratio = a / (a + b);
+    walk(n.a); walk(n.b);
+  };
+  walk(t.layout);
+}
+
+/** ⌥⌘I: send what you type to every pane in the tab, or stop. */
+export function toggleBroadcast() {
+  const t = activeTab();
+  if (t && leaves(t.layout).length > 1) t.broadcast = !t.broadcast;
 }
 
 /** ⌘⇧↩: show the focused pane over its whole tab, or put it back. */
@@ -390,6 +477,7 @@ export const termOpts = $state({
   copyOnSelect: false,
   optionAsAlt: true,
   pasteProtection: true,
+  notifications: true,
 });
 
 /** From the config file: its font-size becomes the size and what ⌘0 returns to. */

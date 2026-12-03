@@ -37,7 +37,7 @@ Why not Electron: it caused eDEX-UI's weight problem (hundreds of MB of RAM, ~10
 | `stats.rs` | CPU, memory, swap, temperature and top processes via `sysinfo`. Every 2 s when focused, 5 s otherwise, 30 s while the window is hidden or minimized. Also the process filter (`find_processes`), Quit / Force Quit (`kill_process`), and the window-activity check the other watchers pace themselves with. |
 | `power.rs` | Battery details and accessory batteries from `ioreg`; Low Power Mode from `pmset` |
 | `net.rs` | Interface, IPv4, ping (TCP to 1.1.1.1), public IP (Cloudflare trace), DNS (`scutil --dns`), throughput. Same 2 / 5 / 30 s pacing as `stats.rs`. |
-| `fs.rs` | Directory listing, reading and atomic writing of files, opening files externally, opening folders in installed apps |
+| `fs.rs` | Directory listing, reading and atomic writing of files, opening files externally, opening folders in installed apps, which paths exist (for ⌘-clickable paths) |
 | `claude.rs` | Claude plan limits from `api.anthropic.com/api/oauth/usage` (see [integrations](integrations.md)) |
 | `approvals.rs` | The local HTTP server on 127.0.0.1:47821: Claude Code's and Codex's permission hooks, and `/cli` routed to `cli.rs` |
 | `cli.rs` | The `neodex` control channel: per-launch token, hands requests to the UI and waits for its answer |
@@ -55,6 +55,7 @@ Why not Electron: it caused eDEX-UI's weight problem (hundreds of MB of RAM, ~10
 | `lib/TermArea.svelte`, `lib/Terminal.svelte` | Pane layout and dividers; one xterm per pane, its shell, bell and OSC notifications, find bar (⌘F), ⌘-click links, prompt marks |
 | `lib/cli.ts` | Answers `neodex` commands (`ls`, `split`, `capture`, …) |
 | `lib/state.svelte.ts` | Theme, the current tab, file tabs, `cd` into the focused shell |
+| `lib/paths.ts` | Finds path-like words (`src/a.ts:42`) in terminal output for ⌘-click links |
 | `lib/places.svelte.ts`, `lib/FolderMenu.svelte` | Pinned and frequent folders, the folder menu, opening folders in apps |
 | `lib/tasks.svelte.ts`, `lib/TasksView.svelte`, `lib/TaskPanel.svelte` | The task store, the Tasks tab, the panel under Network |
 | `lib/SystemPanel.svelte`, `NetworkPanel`, `ClaudePanel`, `AboutPanel`, `FilesPanel` | The panels |

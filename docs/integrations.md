@@ -87,6 +87,8 @@ Programs in a pane can flag their tab red and bounce the Dock icon:
 
 OSC 9;4 progress reports are ignored.
 
+While neoDEX is in the background these also post a macOS notification (turn off with `notifications = false`).
+
 The flag clears when you look at the pane. A tab also turns green when a command that ran 5 s or more finishes in a pane you aren't looking at. When neoDEX isn't focused, a command of 30 s or more bounces the Dock icon as it finishes.
 
 ## Get It Done

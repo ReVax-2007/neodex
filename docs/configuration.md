@@ -24,6 +24,7 @@ toggle-hotkey = "Ctrl+`"
 | `copy-on-select` | `true` copies text as soon as you select it (default `false`) |
 | `option-as-alt` | `true` (default): ⌥ is Meta/Alt, so ⌥B / ⌥F jump words. `false`: ⌥ types characters such as € or # |
 | `paste-protection` | `true` (default): pasting several lines into a shell without bracketed paste asks first |
+| `notifications` | `true` (default): a macOS notification when a command of 30 s or more finishes, or a program asks for attention, while neoDEX is in the background. macOS asks once to allow them |
 | `toggle-hotkey` | A system-wide shortcut that brings neoDEX to the front, or hides it when it's already there. Examples: ``"Ctrl+`"``, `"Alt+Space"`, `"CmdOrCtrl+Shift+Space"`. Off unless set. If another app already uses it, neoDEX says so at the top of the window |
 
 If the file has a mistake (an unknown setting, a value out of range, broken TOML), neoDEX keeps the defaults and shows the problem at the top of the window until you fix it.

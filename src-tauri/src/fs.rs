@@ -82,6 +82,21 @@ pub fn list_dir(path: String) -> Result<Listing, String> {
 }
 
 /// Open a file with its default macOS application, or a web link in the browser.
+/// For each path: "file", "dir", or None when it doesn't exist. The terminal asks this to
+/// decide which path-like words become ⌘-clickable links.
+#[tauri::command(async)]
+pub fn path_kinds(paths: Vec<String>) -> Vec<Option<&'static str>> {
+    paths
+        .iter()
+        .take(200)
+        .map(|p| match std::fs::metadata(p) {
+            Ok(m) if m.is_dir() => Some("dir"),
+            Ok(_) => Some("file"),
+            Err(_) => None,
+        })
+        .collect()
+}
+
 #[tauri::command]
 pub fn open_path(path: String) -> Result<(), String> {
     let is_web = path.starts_with("https://") || path.starts_with("http://");
