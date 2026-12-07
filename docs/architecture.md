@@ -32,8 +32,13 @@ Why not Electron: it caused eDEX-UI's weight problem (hundreds of MB of RAM, ~10
 
 | Module | Owns |
 |---|---|
-| `lib.rs` | App setup, the macOS menu, quit handling (asks the UI while files are unsaved), single instance, the command list |
-| `pty.rs` | One pseudo-terminal per pane running your login shell, plus each pane's folder and foreground program. Sets `NEODEX_PANE` / `NEODEX_PORT` for the CLI. zsh, bash and fish shell integration (below). Quits when the last shell exits. |
+| `lib.rs` | App setup, the macOS menu (built from `keys.rs` and rebuilt when the config changes), quit handling (asks the window with unsaved files first), single instance, files and links macOS opens, the command list |
+| `windows.rs` | More than one window: creating them (⌘N, a tab dragged out), handing a moved tab to its new window, closing one of several, focus tracking (menu actions and opened files go to the window you used last), Secure Keyboard Entry, background blur |
+| `keys.rs` | Every action, its default shortcut, and the `[keybindings]` table applied on top |
+| `open.rs` | `ssh://` links, scripts and folders macOS hands neoDEX, turned into "open a tab here" or "run this". Strict checks, since the result is typed into a shell |
+| `macos.rs` | The Finder service, secure event input, and Launch Services (default handler for ssh:// and scripts) |
+| `tmux.rs` | Running tmux sessions for the palette |
+| `pty.rs` | One pseudo-terminal per pane running your login shell, plus each pane's folder and foreground program (and its arguments, for ssh profiles). Output is coalesced and sent to the window that shows the pane; it pauses when the UI falls behind (flow control) and is held while a tab moves between windows. Sets `NEODEX_PANE` / `NEODEX_PORT` for the CLI. zsh, bash and fish shell integration (below). Quits when the last shell exits. |
 | `stats.rs` | CPU, memory, swap, temperature and top processes via `sysinfo`. Every 2 s when focused, 5 s otherwise, 30 s while the window is hidden or minimized. Also the process filter (`find_processes`), Quit / Force Quit (`kill_process`), and the window-activity check the other watchers pace themselves with. |
 | `power.rs` | Battery details and accessory batteries from `ioreg`; Low Power Mode from `pmset` |
 | `net.rs` | Interface, IPv4, ping (TCP to 1.1.1.1), public IP (Cloudflare trace), DNS (`scutil --dns`), throughput. Same 2 / 5 / 30 s pacing as `stats.rs`. |
@@ -51,7 +56,10 @@ Why not Electron: it caused eDEX-UI's weight problem (hundreds of MB of RAM, ~10
 | File | Owns |
 |---|---|
 | `App.svelte` | Layout, the tab strip, keyboard shortcuts, menu events, session restore |
-| `lib/terms.svelte.ts` | Tabs, the split tree of each tab, pane state (running / done / attention), persistence |
+| `lib/terms.svelte.ts` | Tabs, the split tree of each tab, pane state (running / done / attention), persistence (first window only), moving a tab to a new window |
+| `lib/keys.ts`, `lib/defaultBindings.ts` | Matching key presses against the shortcuts in effect (the defaults mirror `keys.rs`; a test keeps them equal) |
+| `lib/profiles.ts` | Which `[[profiles]]` entry applies to a pane (ssh host from its command line, or its folder) |
+| `lib/ligatures.ts` | Character ranges drawn together for font ligatures |
 | `lib/TermArea.svelte`, `lib/Terminal.svelte` | Pane layout and dividers; one xterm per pane, its shell, bell and OSC notifications, find bar (⌘F), ⌘-click links, prompt marks |
 | `lib/cli.ts` | Answers `neodex` commands (`ls`, `split`, `capture`, …) |
 | `lib/state.svelte.ts` | Theme, the current tab, file tabs, `cd` into the focused shell |

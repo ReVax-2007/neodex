@@ -4,13 +4,13 @@
   import { THEMES } from "./themes";
   import { TASKS_TAB, changeDir, openFile, setTheme, toggleTerminalOnly, ui } from "./state.svelte";
   import { commands, loadShellCommands, useCommand } from "./commands.svelte";
-  import { PANELS, configPath, isShown, settings, togglePanel } from "./config.svelte";
+  import { PANELS, configPath, isShown, settings, shortcutFor as k, togglePanel } from "./config.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { appsByUse, frequent, openIn, places } from "./places.svelte";
-  import { closeCurrent, cyclePane, focusedPane, newTab, pretty, selectTab, split, tabTitle, terms, toggleZoom, views, reopenClosed, equalize, toggleBroadcast, activeTab } from "./terms.svelte";
+  import { closeCurrent, cyclePane, focusedPane, newTab, pretty, selectTab, split, tabTitle, terms, toggleZoom, views, reopenClosed, equalize, toggleBroadcast, activeTab, newWindow, moveTabToNewWindow } from "./terms.svelte";
 
   // ⌘⇧P: every action by name, plus jumping to a tab or a recent folder.
-  let { open = $bindable(false), onrename }: { open: boolean; onrename: () => void } = $props();
+  let { open = $bindable(false), onrename, onaction }: { open: boolean; onrename: () => void; onaction: (id: string) => void } = $props();
 
   interface Item { label: string; hint?: string; run: () => void }
   let query = $state("");
@@ -23,10 +23,14 @@
       restoreFocus = document.activeElement as HTMLElement | null;
       query = ""; index = 0;
       loadShellCommands();
+      invoke<{ name: string; windows: number; attached: boolean }[]>("tmux_sessions").then((s) => (tmux = s)).catch(() => (tmux = []));
       if (!themeFiles.length) invoke<{ source: string; name: string }[]>("theme_files").then((f) => (themeFiles = f)).catch(() => {});
       tick().then(() => input?.focus());
     }
   });
+
+  /** Running tmux sessions, to attach to in a new tab. */
+  let tmux = $state<{ name: string; windows: number; attached: boolean }[]>([]);
 
   // Ghostty's and your own theme files; listed once you type, as there are hundreds.
   let themeFiles = $state<{ source: string; name: string }[]>([]);
@@ -36,19 +40,28 @@
   const items = $derived.by((): Item[] => {
     const pane = focusedPane();
     const list: Item[] = [
-      { label: "New tab", hint: "⌘T", run: () => newTab() },
-      { label: "Split right", hint: "⌘D", run: () => pane && split(pane.id, "row") },
-      { label: "Split down", hint: "⇧⌘D", run: () => pane && split(pane.id, "col") },
-      { label: "Close pane or tab", hint: "⌘W", run: closeCurrent },
-      { label: "Next pane", hint: "⌘]", run: () => cyclePane(1) },
-      { label: "Previous pane", hint: "⌘[", run: () => cyclePane(-1) },
-      { label: "Zoom pane (fill the tab)", hint: "⇧⌘↩", run: toggleZoom },
-      { label: "Clear screen and scrollback", hint: "⌘K", run: () => pane && views.get(pane.id)?.clear() },
-      { label: "Copy last command output", hint: "⇧⌘A", run: () => pane && views.get(pane.id)?.copyLastOutput() },
-      { label: "Reopen closed tab", hint: "⇧⌘T", run: reopenClosed },
-      { label: "Equalize panes", hint: "⌃⌘0", run: equalize },
-      { label: activeTab()?.broadcast ? "Stop broadcasting input" : "Broadcast input to all panes in this tab", hint: "⌥⌘I", run: toggleBroadcast },
+      { label: "New tab", hint: k("new-tab"), run: () => newTab() },
+      { label: "New window", hint: k("new-window"), run: newWindow },
+      ...(terms.tabs.length > 1 ? [{ label: "Move tab to new window", hint: k("move-tab-to-window"), run: () => moveTabToNewWindow(terms.active) }] : []),
+      { label: "Split right", hint: k("split-right"), run: () => pane && split(pane.id, "row") },
+      { label: "Split down", hint: k("split-down"), run: () => pane && split(pane.id, "col") },
+      { label: "Close pane or tab", hint: k("close"), run: closeCurrent },
+      { label: "Next pane", hint: k("next-pane"), run: () => cyclePane(1) },
+      { label: "Previous pane", hint: k("prev-pane"), run: () => cyclePane(-1) },
+      { label: "Zoom pane (fill the tab)", hint: k("zoom-pane"), run: toggleZoom },
+      { label: "Clear screen and scrollback", hint: k("clear"), run: () => pane && views.get(pane.id)?.clear() },
+      { label: "Copy last command output", hint: k("copy-output"), run: () => pane && views.get(pane.id)?.copyLastOutput() },
+      { label: "Reopen closed tab", hint: k("reopen"), run: reopenClosed },
+      { label: "Equalize panes", hint: k("equalize"), run: equalize },
+      { label: activeTab()?.broadcast ? "Stop broadcasting input" : "Broadcast input to all panes in this tab", hint: k("broadcast"), run: toggleBroadcast },
       { label: "Rename tab…", run: onrename },
+      { label: "Secure Keyboard Entry (on or off)", hint: k("secure-input"), run: () => invoke("secure_input_toggle").catch(() => {}) },
+      { label: "Make neoDEX the default terminal…", run: () => onaction("make-default") },
+      { label: "tmux: new session", run: () => newTab(pane?.cwd || null, "tmux new-session") },
+      ...tmux.map((t) => ({
+        label: `tmux: attach ${t.name}`, hint: `${t.windows} window${t.windows === 1 ? "" : "s"}${t.attached ? ", attached elsewhere" : ""}`,
+        run: () => newTab(pane?.cwd || null, `tmux attach-session -t '=${t.name.replaceAll("'", "'\\''")}'`),
+      })),
       { label: "Show tasks", run: () => (ui.tab = TASKS_TAB) },
       { label: ui.terminalOnly ? "Show panels" : "Terminal only (hide panels)", hint: "⌘B", run: toggleTerminalOnly },
       { label: "Toggle fullscreen", hint: "⌃⌘F", run: async () => { const w = getCurrentWindow(); await w.setFullscreen(!(await w.isFullscreen())); } },

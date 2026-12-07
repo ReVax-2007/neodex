@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { Terminal } from "@xterm/xterm";
 import { TERMINAL_TAB, requestClose, tabs as fileTabs, ui } from "./state.svelte";
 import { visit } from "./places.svelte";
@@ -29,6 +30,12 @@ export interface Pane {
   unread: boolean;
   /** Title a program set (OSC 0 / 2): vim's file, ssh's host, your shell theme's title. */
   title: string;
+  /** The foreground program's command line (for `ssh host` profiles), null at the prompt. */
+  command: string[] | null;
+  /** A matching profile's tab colour. */
+  tabColor: string | null;
+  /** Shell session moved here from another window: attach to it instead of starting one. */
+  adopt?: number;
 }
 /** zoomed: a pane shown over the whole tab (⌘⇧↩), until toggled off, split or left.
  *  broadcast: what you type goes to every pane in the tab (⌥⌘I). */
@@ -55,6 +62,9 @@ export interface PaneView {
   scrollback(): string;
   /** When the pane last printed something (ms), to keep the busiest panes' scrollback. */
   activeAt(): number;
+  /** Moving to another window: hold the shell's output in the core, and hand over the
+   *  session and the screen as it is (null: no shell yet). */
+  detach(): Promise<{ pty: number; screen: string } | null>;
   /** ⌘K: clear the screen and scrollback. */
   clear(): void;
   /** ⇧⌘A: copy the last command's output (needs shell integration). */
@@ -64,7 +74,14 @@ export interface PaneView {
 /** Live xterm instances, for capture / focus / typing. Not reactive. */
 export const views = new Map<number, PaneView>();
 
-let nextId = 1;
+// ── Windows ──
+// Every window runs this UI. "main" is the first window: it alone saves the session and
+// scrollback for the next launch. Pane ids are unique across windows (window wN counts from
+// N million), so a tab moved to another window keeps its ids, and $NEODEX_PANE in its shells
+// still names it.
+const label = (() => { try { return getCurrentWindow().label; } catch { return "main"; } })();
+export const isMainWindow = label === "main";
+let nextId = isMainWindow ? 1 : Number(label.slice(1)) * 1_000_000 + 1;
 
 export const activeTab = () => terms.tabs.find((t) => t.id === terms.active);
 export const tabOf = (pane: number) => terms.tabs.find((t) => leaves(t.layout).includes(pane));
@@ -128,7 +145,7 @@ export const isWatched = (pane: number) => isVisible(pane) && activeTab()?.focus
 
 function newPane(startCwd: string | null, run: string | null = null): number {
   const id = nextId++;
-  terms.panes[id] = { id, cwd: startCwd ?? "", startCwd, run, program: null, startedAt: 0, alert: null, note: "", unread: false, title: "" };
+  terms.panes[id] = { id, cwd: startCwd ?? "", startCwd, run, program: null, startedAt: 0, alert: null, note: "", unread: false, title: "", command: null, tabColor: null };
   return id;
 }
 
@@ -175,9 +192,85 @@ export function closePane(pane: number) {
     terms.tabs.splice(i, 1);
     if (terms.active === tab.id) terms.active = terms.tabs[Math.min(i, terms.tabs.length - 1)]?.id ?? 0;
   }
-  // Never leave the window without a shell (the core quits when the last one exits, unless
-  // files are unsaved: then this fresh tab keeps neoDEX usable).
-  if (!terms.tabs.length) newTab(cwd);
+  if (!terms.tabs.length) windowEmpty(cwd);
+}
+
+/** The window's last tab closed. With other windows open, this one closes; the last window
+ *  keeps a fresh shell instead (the core quits when the last shell exits, unless files are
+ *  unsaved: then this tab keeps neoDEX usable). */
+async function windowEmpty(cwd: string | null) {
+  if (!(await invoke<boolean>("window_close_if_others").catch(() => false)) && !terms.tabs.length) newTab(cwd);
+}
+
+// ── Moving a tab to a new window ──
+/** Panes whose shells are moving to another window: unmounting them mustn't kill the shell. */
+export const moving = new Set<number>();
+
+/** What a new window needs to show a moved tab: its layout, and per pane the shell session,
+ *  folder, title and screen. */
+export interface MovedTab {
+  name: string;
+  layout: Layout;
+  focus: number;
+  panes: { id: number; pty: number; cwd: string; title: string; screen: string }[];
+}
+
+/** Put a tab in a window of its own (at screen point x, y when dragged out). Its shells keep
+ *  running; nothing is lost while it moves. */
+export async function moveTabToNewWindow(id: number, at?: { x: number; y: number }) {
+  const tab = terms.tabs.find((t) => t.id === id);
+  // The window's only tab already has a window of its own.
+  if (!tab || terms.tabs.length < 2) return;
+  const ids = leaves(tab.layout);
+  const panes: MovedTab["panes"] = [];
+  for (const p of ids) {
+    const d = await views.get(p)?.detach().catch(() => null);
+    if (!d) continue;
+    const pane = terms.panes[p];
+    panes.push({ id: p, pty: d.pty, cwd: pane?.cwd ?? "", title: pane?.title ?? "", screen: d.screen });
+  }
+  if (!panes.length) return;
+  const payload: MovedTab = { name: tab.name, layout: $state.snapshot(tab.layout), focus: tab.focus, panes };
+  for (const p of panes) moving.add(p.id);
+  // Gone from here without "close anyway?" or reopen history: the shells live on there.
+  const i = terms.tabs.indexOf(tab);
+  terms.tabs.splice(i, 1);
+  for (const p of ids) { delete terms.panes[p]; forgetScrollback(p); }
+  if (terms.active === id && terms.tabs.length) selectTab(terms.tabs[Math.min(i, terms.tabs.length - 1)].id);
+  await invoke("window_new", { payload: { tab: payload }, x: at?.x ?? null, y: at?.y ?? null })
+    .catch((e) => console.error("window_new", e));
+}
+
+/** What a new window opens with: a moved tab, or a shell in `cwd`. */
+export type WindowStart = { tab?: MovedTab; cwd?: string | null };
+
+/** ⌘N: a new window with a shell in the focused pane's folder. */
+export function newWindow() {
+  const start: WindowStart = { cwd: focusedPane()?.cwd || null };
+  invoke("window_new", { payload: start, x: null, y: null }).catch((e) => console.error("window_new", e));
+}
+
+/** A new window: show the tab moved here. */
+export function adoptTab(m: MovedTab) {
+  for (const p of m.panes) {
+    terms.panes[p.id] = {
+      id: p.id, cwd: p.cwd, startCwd: p.cwd || null, run: null, program: null, startedAt: 0, alert: null, note: "",
+      unread: false, title: p.title, command: null, tabColor: null, adopt: p.pty,
+    };
+    if (p.screen) restored.set(p.id, p.screen);
+  }
+  // Panes without a shell yet didn't come along: drop them from the layout.
+  const keep = (n: Layout): Layout | null => {
+    if ("pane" in n) return terms.panes[n.pane] ? n : null;
+    const a = keep(n.a), b = keep(n.b);
+    return a && b ? { ...n, a, b } : a ?? b;
+  };
+  const layout = keep(m.layout);
+  if (!layout) return;
+  const focus = terms.panes[m.focus] ? m.focus : leaves(layout)[0];
+  terms.tabs.push({ id: focus, name: m.name, layout, focus });
+  focusPane(focus);
+  terms.ready = true;
 }
 
 // ── Reopen closed tab (⇧⌘T): the folder and name of recently closed panes and tabs ──
@@ -212,6 +305,25 @@ async function okToClose(panes: number[], what: string): Promise<boolean> {
   });
 }
 
+/** Closing this window (others stay open): ask about running programs and unsaved files. */
+export async function okToCloseWindow(): Promise<boolean> {
+  if (!(await okToClose(Object.keys(terms.panes).map(Number), "window"))) return false;
+  const dirty = fileTabs.dirty.length;
+  return !dirty || confirm({
+    title: "Close window?",
+    detail: `${dirty} file${dirty === 1 ? " has" : "s have"} unsaved changes that will be lost.`,
+    ok: "Close Without Saving",
+    danger: true,
+  });
+}
+
+/** Drag a tab to another place in the strip. */
+export function moveTab(from: number, to: number) {
+  if (from === to || from < 0 || to < 0 || from >= terms.tabs.length || to >= terms.tabs.length) return;
+  const [t] = terms.tabs.splice(from, 1);
+  terms.tabs.splice(to, 0, t);
+}
+
 /** Close a whole tab and its shells (asking first if programs are running in it). */
 export async function closeTab(id: number) {
   const tab = terms.tabs.find((t) => t.id === id);
@@ -220,7 +332,7 @@ export async function closeTab(id: number) {
   remember(terms.panes[tab.focus]?.cwd || null, tab.name);
   for (const p of leaves(tab.layout)) { delete terms.panes[p]; forgetScrollback(p); }
   terms.tabs.splice(i, 1);
-  if (!terms.tabs.length) newTab(null);
+  if (!terms.tabs.length) windowEmpty(null);
   else if (terms.active === id) selectTab(terms.tabs[Math.min(i, terms.tabs.length - 1)].id);
 }
 
@@ -257,8 +369,8 @@ export async function closeCurrent() {
   }
   const p = focusedPane();
   if (!p || !(await okToClose([p.id], "pane"))) return;
-  if (Object.keys(terms.panes).length === 1) invoke("quit_request").catch(() => {});
-  else closePane(p.id);
+  if (Object.keys(terms.panes).length > 1) closePane(p.id);
+  else if (!(await invoke<boolean>("window_close_if_others").catch(() => false))) invoke("quit_request").catch(() => {});
 }
 
 type Arrow = "left" | "right" | "up" | "down";
@@ -364,6 +476,7 @@ export function snapshot(): string {
 }
 
 export function save(json: string) {
+  if (!isMainWindow) return;
   try { localStorage.setItem(KEY, json); } catch { /* storage unavailable */ }
   saveScrollback();
 }
@@ -430,7 +543,7 @@ function forgetScrollback(pane: number) {
  *  recently active panes lose theirs first. Does nothing if no pane printed since last time,
  *  unless `force`. */
 export function saveScrollback(force = false) {
-  if (!terms.ready || (!scrollbackChanged && !force)) return;
+  if (!isMainWindow || !terms.ready || (!scrollbackChanged && !force)) return;
   scrollbackChanged = false;
   const items: { id: number; at: number; data: string }[] = [];
   for (const id of Object.keys(terms.panes).map(Number)) {
@@ -478,6 +591,9 @@ export const termOpts = $state({
   optionAsAlt: true,
   pasteProtection: true,
   notifications: true,
+  /** Window background opacity (config background-opacity). */
+  opacity: 1,
+  ligatures: false,
 });
 
 /** From the config file: its font-size becomes the size and what ⌘0 returns to. */

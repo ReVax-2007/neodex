@@ -70,6 +70,7 @@ See [docs/cli.md](docs/cli.md) for every command.
 
 | Keys | Action |
 |---|---|
+| ⌘N | New window |
 | ⌘T | New tab |
 | ⌘D / ⇧⌘D | Split right / down |
 | ⌘W | Close pane (the tab closes with its last pane). Asks first if a program is still running |
@@ -94,10 +95,13 @@ See [docs/cli.md](docs/cli.md) for every command.
 | ⌃⌘F | Toggle fullscreen |
 | ⌘Q | Quit (asks first if a file has unsaved edits) |
 
+Every shortcut above (except ⌘1–⌘9 and ⌃⌘F) can be changed in the config file's `[keybindings]`; see [docs/configuration.md](docs/configuration.md#keybindings).
+
 In the Tasks tab, Get It Done's keys work: `j` `k` move, `space` completes, `a` adds, `e` edits, `p` sets the priority, `d` deletes, `u` undoes the delete, `/` searches.
 
 ## Features
 
+- **Windows:** ⌘N opens another window. Drag a tab along the strip to reorder it, or out of the window to give it a window of its own (also **Move Tab to New Window** in the Shell menu). Its shells keep running while it moves. Only the first window's tabs come back after a relaunch.
 - **Tabs and splits:** drag the dividers between panes, and double-click a tab to rename it.
   - A tab's dot shows a spinner while a program runs.
   - It turns green when a long command finishes while you're looking elsewhere.
@@ -132,6 +136,12 @@ In the Tasks tab, Get It Done's keys work: `j` `k` move, `space` completes, `a` 
   - Tab titles follow what programs set (vim's file, ssh's host, your shell theme's title).
   - macOS notifications when a long command finishes or a program asks for attention while neoDEX is in the background. The pane's edge flashes on a bell.
   - Cursor style, scrollback size, copy-on-select and ⌥ as Alt are set in the config file.
+- **macOS:**
+  - Finder: right-click a folder › Services › **New neoDEX Tab Here**.
+  - `.command` and `.sh` files, and `ssh://` links, open in a new tab once neoDEX is the default terminal (**neoDEX › Make neoDEX the Default Terminal**).
+  - **Secure Keyboard Entry** (neoDEX menu): while it's on and neoDEX is in front, other apps can't read what you type.
+- **tmux:** the command palette lists running tmux sessions ("tmux: attach …") and starts new ones. Programs can set the clipboard with OSC 52 (tmux, vim and shells over ssh use it); they can never read it.
+- **Look:** background transparency and blur, font ligatures, per-host and per-folder profiles (a red tab for ssh to production). See [docs/configuration.md](docs/configuration.md).
 - **Config file:** `~/.config/neodex/config.toml` sets the theme, terminal font, hidden panels and terminal behaviour, and applies as soon as you save. "Edit config file" in the command palette creates it. See [docs/configuration.md](docs/configuration.md). Panels can also be hidden from the palette.
 
 ## Documentation

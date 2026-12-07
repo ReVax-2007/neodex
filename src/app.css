@@ -19,8 +19,12 @@
 }
 * { box-sizing: border-box; }
 html, body, #app { height: 100%; margin: 0; }
+/* --alpha < 1 (config background-opacity) lets the desktop show through the window's
+   backgrounds; popups stay opaque. */
+:root { --alpha: 1; }
 body {
   background: var(--bg);
+  background: color-mix(in srgb, var(--bg) calc(var(--alpha) * 100%), transparent);
   color: var(--text);
   font: 12px/1.4 var(--mono);
   overflow: hidden;
@@ -35,7 +39,7 @@ body::before { /* faint grid like the original */
 }
 
 /* Shared panel chrome: thin rule with a label on each side. */
-.panel { position: relative; padding: 8px 12px 12px; border-top: 1px solid var(--line-hi); background: var(--panel); }
+.panel { position: relative; padding: 8px 12px 12px; border-top: 1px solid var(--line-hi); background: var(--panel); background: color-mix(in srgb, var(--panel) calc(var(--alpha) * 100%), transparent); }
 .panel::before { content: ""; position: absolute; left: 0; top: -1px; width: 18px; height: 1px; background: var(--accent); }
 .title {
   display: flex; justify-content: space-between; align-items: baseline; gap: 8px;

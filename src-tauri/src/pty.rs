@@ -1,21 +1,35 @@
 //! Terminal sessions: one pseudo-terminal per tab/pane, running the user's login shell.
 //! Output is streamed to the UI as raw bytes over a Tauri Channel (no JSON re-encoding).
+//!
+//! Each session belongs to a window. Its output goes through a `Sink`: the window's channel,
+//! or a capped buffer while it has none (a tab moving to another window). Two threads per
+//! session move output: a reader that blocks on the PTY and hands chunks over a bounded
+//! queue, and a sender that coalesces floods into bigger messages and stops while the UI
+//! asks it to pause. A paused sender fills the queue, the reader blocks, and the program
+//! writing to the terminal is held back by the kernel: that keeps ^C responsive during
+//! `cat huge.log` instead of the UI drowning in queued output.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{channel, Sender};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, Window};
 
 use crate::StartDir;
 
 struct Session {
+    /// Label of the window showing this session; changes when its tab moves.
+    owner: String,
+    /// The UI's pane id ($NEODEX_PANE), for routing `neodex` commands to its window.
+    pane: Option<u32>,
+    sink: Arc<Sink>,
     pid: Option<u32>,
     master: Box<dyn MasterPty + Send>,
     /// Input queue drained by the session's writer thread. A write to the PTY blocks while
@@ -25,23 +39,175 @@ struct Session {
     child: Box<dyn Child + Send + Sync>,
 }
 
-/// Set by the UI while a file tab has unsaved edits: the last shell exiting then
-/// doesn't quit neoDEX, and ⌘Q / closing the window ask the UI first.
+/// Set by each window while one of its file tabs has unsaved edits: the last shell exiting
+/// then doesn't quit neoDEX, and ⌘Q / closing the window ask the UI first.
 #[derive(Default)]
-pub struct Unsaved(AtomicBool);
+pub struct Unsaved(Mutex<HashMap<String, bool>>);
 
 impl Unsaved {
+    /// True while any window has unsaved edits.
     pub fn get(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.0.lock().unwrap().values().any(|v| *v)
     }
-    pub fn set(&self, unsaved: bool) {
-        self.0.store(unsaved, Ordering::Relaxed);
+    /// A window with unsaved edits (to ask there first when quitting).
+    pub fn first(&self) -> Option<String> {
+        self.0.lock().unwrap().iter().find(|(_, v)| **v).map(|(k, _)| k.clone())
+    }
+    pub fn set_for(&self, label: &str, unsaved: bool) {
+        let mut map = self.0.lock().unwrap();
+        if unsaved {
+            map.insert(label.to_string(), true);
+        } else {
+            map.remove(label);
+        }
+    }
+    /// A window closed: its edits are gone with it.
+    pub fn forget(&self, label: &str) {
+        self.0.lock().unwrap().remove(label);
     }
 }
 
 #[tauri::command]
-pub fn set_unsaved(state: State<'_, Unsaved>, unsaved: bool) {
-    state.set(unsaved);
+pub fn set_unsaved(window: Window, state: State<'_, Unsaved>, unsaved: bool) {
+    state.set_for(window.label(), unsaved);
+}
+
+// ── Output: buffering, coalescing and flow control ──────────────────────────────────
+
+/// Output kept while a session has no window, at most `cap` bytes (the oldest go first).
+pub struct OutputBuffer {
+    bytes: VecDeque<u8>,
+    cap: usize,
+}
+
+impl OutputBuffer {
+    pub fn new(cap: usize) -> Self {
+        Self { bytes: VecDeque::new(), cap }
+    }
+    pub fn push(&mut self, data: &[u8]) {
+        let data = &data[data.len().saturating_sub(self.cap)..];
+        let excess = (self.bytes.len() + data.len()).saturating_sub(self.cap);
+        self.bytes.drain(..excess);
+        self.bytes.extend(data);
+    }
+    pub fn take(&mut self) -> Vec<u8> {
+        self.bytes.drain(..).collect()
+    }
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+}
+
+/// Output held for a session without a window.
+const DETACHED_CAP: usize = 4 * 1024 * 1024;
+/// Most bytes sent to the UI in one message.
+const SEND_MAX: usize = 256 * 1024;
+/// A first chunk this big means a flood: wait a little for more before sending.
+const FLOOD: usize = 16 * 1024;
+const FLOOD_WAIT: Duration = Duration::from_millis(3);
+/// Chunks (of up to 64 KB) queued between the reader and sender threads.
+const QUEUE: usize = 8;
+
+/// Gather `first` and whatever else is already queued into one message of at most
+/// `SEND_MAX` bytes. Small output (typing echo) goes out at once; after a big chunk, wait up
+/// to `FLOOD_WAIT` for more. Returns the bytes and whether the reader has finished.
+fn coalesce(first: Vec<u8>, rx: &Receiver<Vec<u8>>) -> (Vec<u8>, bool) {
+    let flood = first.len() >= FLOOD;
+    let mut out = first;
+    while out.len() < SEND_MAX {
+        let next = match rx.try_recv() {
+            Ok(c) => Ok(c),
+            Err(TryRecvError::Disconnected) => return (out, true),
+            Err(TryRecvError::Empty) if flood => match rx.recv_timeout(FLOOD_WAIT) {
+                Ok(c) => Ok(c),
+                Err(RecvTimeoutError::Timeout) => Err(()),
+                Err(RecvTimeoutError::Disconnected) => return (out, true),
+            },
+            Err(TryRecvError::Empty) => Err(()),
+        };
+        match next {
+            Ok(c) => out.extend_from_slice(&c),
+            Err(()) => break,
+        }
+    }
+    (out, false)
+}
+
+struct SinkState {
+    channel: Option<Channel<InvokeResponseBody>>,
+    pending: OutputBuffer,
+    paused: bool,
+}
+
+/// Where a session's output goes. The sender thread delivers under the same lock that
+/// `pty_attach` takes to flush and swap channels, so no output is lost or reordered.
+struct Sink {
+    state: Mutex<SinkState>,
+    resume: Condvar,
+}
+
+impl Sink {
+    fn new(channel: Channel<InvokeResponseBody>) -> Self {
+        Self {
+            state: Mutex::new(SinkState {
+                channel: Some(channel),
+                pending: OutputBuffer::new(DETACHED_CAP),
+                paused: false,
+            }),
+            resume: Condvar::new(),
+        }
+    }
+
+    /// Wait while paused, then send `data` (or buffer it when there's no window).
+    fn deliver(&self, data: Vec<u8>) {
+        let mut st = self.state.lock().unwrap();
+        while st.paused {
+            st = self.resume.wait(st).unwrap();
+        }
+        match &st.channel {
+            Some(ch) => {
+                if ch.send(InvokeResponseBody::Raw(data.clone())).is_err() {
+                    // The window is gone (maybe closing while its tab moves): keep the output.
+                    st.channel = None;
+                    st.pending.push(&data);
+                }
+            }
+            None => st.pending.push(&data),
+        }
+    }
+
+    fn set_paused(&self, paused: bool) {
+        self.state.lock().unwrap().paused = paused;
+        self.resume.notify_all();
+    }
+
+    fn detach(&self) {
+        let mut st = self.state.lock().unwrap();
+        st.channel = None;
+        // Nobody would resume it, and the buffer has a cap.
+        st.paused = false;
+        self.resume.notify_all();
+    }
+
+    /// Flush what was buffered into `channel`, then send there from now on.
+    fn attach(&self, channel: Channel<InvokeResponseBody>) -> Result<(), String> {
+        let mut st = self.state.lock().unwrap();
+        if !st.pending.is_empty() {
+            let held = st.pending.take();
+            if channel.send(InvokeResponseBody::Raw(held.clone())).is_err() {
+                st.pending.push(&held);
+                return Err("window closed".into());
+            }
+        }
+        st.channel = Some(channel);
+        st.paused = false;
+        self.resume.notify_all();
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -176,9 +342,12 @@ fn apply_integration(cmd: &mut CommandBuilder, kind: ShellKind, path: &Path) -> 
     }
 }
 
+// Tauri commands take their arguments flat; the injected app, window and state count too.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn pty_spawn(
     app: AppHandle,
+    window: Window,
     sessions: State<'_, Sessions>,
     cols: u16,
     rows: u16,
@@ -233,6 +402,7 @@ pub fn pty_spawn(
     let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
     let id = sessions.next_id.fetch_add(1, Ordering::Relaxed);
+    let sink = Arc::new(Sink::new(on_data));
     let (input, queued) = channel::<Vec<u8>>();
     // Ends when the session is removed (sender dropped) or the PTY closes.
     std::thread::Builder::new()
@@ -248,6 +418,9 @@ pub fn pty_spawn(
     sessions.map.lock().unwrap().insert(
         id,
         Session {
+            owner: window.label().to_string(),
+            pane,
+            sink: sink.clone(),
             pid,
             master: pair.master,
             input,
@@ -255,25 +428,39 @@ pub fn pty_spawn(
         },
     );
 
+    // Reader: blocks on the PTY. The bounded queue makes it wait while the sender is paused.
+    let (chunks, from_reader) = sync_channel::<Vec<u8>>(QUEUE);
     std::thread::Builder::new()
-        .name(format!("pty-{id}"))
+        .name(format!("pty-{id}-read"))
         .spawn(move || {
-            let mut buf = [0u8; 64 * 1024];
+            let mut buf = vec![0u8; 64 * 1024];
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        if on_data
-                            .send(InvokeResponseBody::Raw(buf[..n].to_vec()))
-                            .is_err()
-                        {
+                        if chunks.send(buf[..n].to_vec()).is_err() {
                             break;
                         }
                     }
                 }
             }
-            // The shell exited on its own (`exit`, Ctrl-D): reap it, and quit neoDEX if it was
-            // the last one. Sessions killed by the UI were already removed by `pty_kill`.
+        })
+        .map_err(|e| e.to_string())?;
+
+    // Sender: coalesces output and delivers it to the window (or the buffer).
+    std::thread::Builder::new()
+        .name(format!("pty-{id}"))
+        .spawn(move || {
+            while let Ok(first) = from_reader.recv() {
+                let (data, done) = coalesce(first, &from_reader);
+                sink.deliver(data);
+                if done {
+                    break;
+                }
+            }
+            // The shell exited on its own (`exit`, Ctrl-D), after all its output went out:
+            // reap it, and quit neoDEX if it was the last one. Sessions ended by the UI
+            // (`pty_kill`, a closed window) were already removed.
             let (removed, none_left) = {
                 let sessions = app.state::<Sessions>();
                 let mut map = sessions.map.lock().unwrap();
@@ -282,7 +469,7 @@ pub fn pty_spawn(
             };
             if let Some(mut s) = removed {
                 let _ = s.child.wait();
-                let _ = app.emit("pty-exit", id);
+                let _ = app.emit_to(s.owner.as_str(), "pty-exit", id);
                 if none_left && !app.state::<Unsaved>().get() {
                     app.exit(0);
                 }
@@ -330,9 +517,12 @@ pub fn pty_busy(sessions: State<'_, Sessions>, id: u32) -> Result<bool, String> 
 /// The session's state for tab badges: shell cwd, and the foreground program's name
 /// (None at the prompt).
 #[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PtyState {
     cwd: Option<String>,
     program: Option<String>,
+    /// The foreground program's arguments (first 32, each at most 256 characters).
+    command: Option<Vec<String>>,
 }
 
 #[tauri::command]
@@ -353,6 +543,13 @@ pub fn pty_state(sessions: State<'_, Sessions>, id: u32) -> Option<PtyState> {
         true,
         ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always),
     );
+    if let Some(fg) = fg {
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[Pid::from_u32(fg)]),
+            true,
+            ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+        );
+    }
     let cwd = shell.and_then(|p| {
         sys.process(Pid::from_u32(p))?
             .cwd()
@@ -363,7 +560,14 @@ pub fn pty_state(sessions: State<'_, Sessions>, id: u32) -> Option<PtyState> {
             .map(|pr| pr.name().to_string_lossy().into_owned())
             .unwrap_or_else(|| "program".into())
     });
-    Some(PtyState { cwd, program })
+    let command = fg.and_then(|p| sys.process(Pid::from_u32(p))).map(|pr| {
+        pr.cmd()
+            .iter()
+            .take(32)
+            .map(|a| a.to_string_lossy().chars().take(256).collect())
+            .collect()
+    });
+    Some(PtyState { cwd, program, command })
 }
 
 #[tauri::command]
@@ -380,15 +584,77 @@ pub fn pty_resize(
 
 #[tauri::command]
 pub fn pty_kill(sessions: State<'_, Sessions>, id: u32) -> Result<(), String> {
-    let mut s = sessions
+    let s = sessions
         .map
         .lock()
         .unwrap()
         .remove(&id)
         .ok_or("no such session")?;
-    s.child.kill().map_err(|e| e.to_string())?;
+    end(s)
+}
+
+/// Stop a session already removed from the map (so its sender thread neither emits
+/// `pty-exit` nor quits the app), and reap it in the background.
+fn end(mut s: Session) -> Result<(), String> {
+    // A paused sender would never drain, and the reader would never see EOF.
+    s.sink.set_paused(false);
+    let killed = s.child.kill().map_err(|e| e.to_string());
     std::thread::spawn(move || s.child.wait());
+    killed
+}
+
+/// A window was closed: end every shell it showed.
+pub fn kill_window_sessions(app: &AppHandle, label: &str) {
+    let gone: Vec<Session> = {
+        let sessions = app.state::<Sessions>();
+        let mut map = sessions.map.lock().unwrap();
+        let ids: Vec<u32> = map.iter().filter(|(_, s)| s.owner == label).map(|(id, _)| *id).collect();
+        ids.iter().filter_map(|id| map.remove(id)).collect()
+    };
+    for s in gone {
+        let _ = end(s);
+    }
+}
+
+/// The window showing the pane with UI id `pane`, for routing `neodex` commands.
+pub fn window_of_pane(app: &AppHandle, pane: u32) -> Option<String> {
+    let sessions = app.state::<Sessions>();
+    let map = sessions.map.lock().unwrap();
+    map.values().find(|s| s.pane == Some(pane)).map(|s| s.owner.clone())
+}
+
+/// Stop sending output (the UI is behind), or start again. Output then waits in the PTY,
+/// which holds back the program writing it.
+#[tauri::command]
+pub fn pty_pause(sessions: State<'_, Sessions>, id: u32, paused: bool) -> Result<(), String> {
+    let sink = sessions.map.lock().unwrap().get(&id).ok_or("no such session")?.sink.clone();
+    sink.set_paused(paused);
     Ok(())
+}
+
+/// The session's tab is moving to another window: keep its output until `pty_attach`.
+#[tauri::command]
+pub fn pty_detach(sessions: State<'_, Sessions>, id: u32) -> Result<(), String> {
+    let sink = sessions.map.lock().unwrap().get(&id).ok_or("no such session")?.sink.clone();
+    sink.detach();
+    Ok(())
+}
+
+/// Show the session in this window: output held since `pty_detach` comes first.
+#[tauri::command]
+pub fn pty_attach(
+    window: Window,
+    sessions: State<'_, Sessions>,
+    id: u32,
+    on_data: Channel<InvokeResponseBody>,
+) -> Result<(), String> {
+    let sink = {
+        let mut map = sessions.map.lock().unwrap();
+        let s = map.get_mut(&id).ok_or("no such session")?;
+        s.owner = window.label().to_string();
+        s.sink.clone()
+    };
+    sink.attach(on_data)
 }
 
 /// Current working directory of the session's shell (read from the OS, no shell config needed).
@@ -412,6 +678,70 @@ pub fn pty_cwd(sessions: State<'_, Sessions>, id: u32) -> Option<String> {
 mod tests {
     use super::*;
     use std::process::Command;
+
+    #[test]
+    fn output_buffer_keeps_the_newest_bytes() {
+        let mut b = OutputBuffer::new(8);
+        b.push(b"abc");
+        b.push(b"defgh");
+        assert_eq!(b.len(), 8);
+        b.push(b"ij");
+        assert_eq!(b.take(), b"cdefghij");
+        assert!(b.is_empty());
+        b.push(b"0123456789"); // bigger than the cap on its own
+        assert_eq!(b.take(), b"23456789");
+    }
+
+    #[test]
+    fn small_output_is_sent_at_once() {
+        let (tx, rx) = sync_channel::<Vec<u8>>(8);
+        tx.send(b"b".to_vec()).unwrap();
+        let start = std::time::Instant::now();
+        let (out, done) = coalesce(b"a".to_vec(), &rx);
+        // Already queued output joins in, but nothing waits for more.
+        assert_eq!(out, b"ab");
+        assert!(!done);
+        assert!(start.elapsed() < FLOOD_WAIT);
+    }
+
+    #[test]
+    fn floods_are_coalesced_up_to_the_limit() {
+        let (tx, rx) = sync_channel::<Vec<u8>>(64);
+        for _ in 0..40 {
+            tx.send(vec![1u8; 16 * 1024]).unwrap();
+        }
+        let (out, done) = coalesce(vec![0u8; FLOOD], &rx);
+        assert!(out.len() >= SEND_MAX && out.len() < SEND_MAX + 16 * 1024, "{}", out.len());
+        assert!(!done);
+        // A chunk arriving within the wait joins the flood; then the reader finishing ends it.
+        let late = std::thread::spawn(move || {
+            while rx.try_recv().is_ok() {}
+            rx
+        });
+        let rx = late.join().unwrap();
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1));
+            tx.send(b"late".to_vec()).unwrap();
+        });
+        let (out, done) = coalesce(vec![0u8; FLOOD], &rx);
+        sender.join().unwrap();
+        assert!(out.ends_with(b"late"));
+        assert!(done);
+    }
+
+    #[test]
+    fn unsaved_is_per_window() {
+        let u = Unsaved::default();
+        assert!(!u.get());
+        u.set_for("main", true);
+        u.set_for("w2", true);
+        u.set_for("main", false);
+        assert!(u.get());
+        u.forget("w2");
+        assert!(!u.get());
+        u.set_for("w3", true);
+        assert_eq!(u.first().as_deref(), Some("w3"));
+    }
 
     #[test]
     fn integration_by_shell_name_unless_opted_out() {

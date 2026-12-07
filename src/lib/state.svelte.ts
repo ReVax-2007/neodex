@@ -23,18 +23,27 @@ export function toggleTerminalOnly() {
 applyCss(ui.theme);
 
 /** Switch theme; resolves to an error message, or "". */
-export async function setTheme(spec: string): Promise<string> {
-  let t: Theme | undefined = THEMES.find((x) => x.id === spec);
-  if (!t) {
-    const m = spec.match(/^(ghostty|file):(.+)$/);
-    if (!m) return `Unknown theme "${spec}"`;
-    try {
-      const text = await invoke<string>("theme_file", { source: m[1], name: m[2] });
-      t = toTheme(spec, m[2].replace(/\.(itermcolors|conf)$/i, ""), parseThemeFile(m[2], text));
-    } catch (e) {
-      return `Couldn't load theme "${m[2]}": ${e instanceof Error ? e.message : e}`;
-    }
+const loaded = new Map<string, Theme>();
+
+/** A built-in theme, or one from a Ghostty / theme file (cached). Throws a message. */
+export async function loadTheme(spec: string): Promise<Theme> {
+  const t = THEMES.find((x) => x.id === spec) ?? loaded.get(spec);
+  if (t) return t;
+  const m = spec.match(/^(ghostty|file):(.+)$/);
+  if (!m) throw `Unknown theme "${spec}"`;
+  try {
+    const text = await invoke<string>("theme_file", { source: m[1], name: m[2] });
+    const theme = toTheme(spec, m[2].replace(/\.(itermcolors|conf)$/i, ""), parseThemeFile(m[2], text));
+    loaded.set(spec, theme);
+    return theme;
+  } catch (e) {
+    throw `Couldn't load theme "${m[2]}": ${e instanceof Error ? e.message : e}`;
   }
+}
+
+export async function setTheme(spec: string): Promise<string> {
+  let t: Theme;
+  try { t = await loadTheme(spec); } catch (e) { return String(e); }
   ui.theme = t;
   applyCss(t);
   try { localStorage.setItem(THEME_KEY, spec); } catch { /* ignore */ }

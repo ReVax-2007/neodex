@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 /// Panels that `hide-panels` can name.
 pub const PANELS: [&str; 7] = ["battery", "processes", "network", "commands", "tasks", "claude", "this-mac"];
@@ -50,6 +50,26 @@ const TEMPLATE: &str = r##"# neoDEX settings. Saved changes apply within a coupl
 # macOS notifications when a long command finishes or a program asks for attention while
 # neoDEX is in the background.
 # notifications = true
+
+# See-through window: 0.3 to 1 (opaque), with the desktop blurred behind it.
+# background-opacity = 0.9
+# background-blur = true
+
+# Ligatures (=>, !=, ->…) in fonts that have them, such as JetBrains Mono or Fira Code.
+# font-ligatures = false
+
+# Shortcuts: a shortcut = an action, "none" to free it for the shell, or "text:…" to type.
+# Actions are listed in docs/configuration.md.
+# [keybindings]
+# "Cmd+Shift+E" = "split-right"
+# "Cmd+Left" = "text:\u0001"
+
+# Profiles: a theme and tab colour for panes where you ssh to a host, or work in a folder.
+# [[profiles]]
+# name = "production"
+# host = "prod-*"
+# theme = "crimson"
+# tab-color = "#ff3355"
 "##;
 
 #[derive(Deserialize, Serialize, Default, Clone, Debug, PartialEq)]
@@ -67,6 +87,25 @@ pub struct Config {
     pub paste_protection: Option<bool>,
     pub toggle_hotkey: Option<String>,
     pub notifications: Option<bool>,
+    pub background_opacity: Option<f32>,
+    pub background_blur: Option<bool>,
+    pub font_ligatures: Option<bool>,
+    pub keybindings: std::collections::BTreeMap<String, String>,
+    pub profiles: Vec<Profile>,
+}
+
+/// Settings for panes whose ssh host or folder matches (`[[profiles]]`).
+#[derive(Deserialize, Serialize, Default, Clone, Debug, PartialEq)]
+#[serde(default, rename_all(deserialize = "kebab-case", serialize = "camelCase"), deny_unknown_fields)]
+pub struct Profile {
+    pub name: Option<String>,
+    /// Glob on the host you ssh to (`prod-*`, `*.example.com`).
+    pub host: Option<String>,
+    /// Glob on the pane's folder (`~/work/client/*`).
+    pub dir: Option<String>,
+    pub theme: Option<String>,
+    /// `#rrggbb`: the tab's colour while the profile applies.
+    pub tab_color: Option<String>,
 }
 
 pub const CURSOR_STYLES: [&str; 3] = ["block", "bar", "underline"];
@@ -79,6 +118,8 @@ pub struct ConfigState {
     pub config: Config,
     /// Why the file couldn't be used; the defaults apply meanwhile.
     pub error: Option<String>,
+    /// Every shortcut in effect: the defaults with `[keybindings]` applied.
+    pub bindings: Vec<crate::keys::Binding>,
 }
 
 fn home() -> PathBuf {
@@ -113,11 +154,30 @@ pub fn parse(text: &str) -> Result<Config, String> {
     if let Some(n) = c.scrollback_lines.filter(|n| !(1000..=100_000).contains(n)) {
         return Err(format!("scrollback-lines must be between 1000 and 100000, not {n}"));
     }
+    if let Some(o) = c.background_opacity.filter(|o| !(0.3..=1.0).contains(o)) {
+        return Err(format!("background-opacity must be between 0.3 and 1, not {o}"));
+    }
+    for (keys, action) in &c.keybindings {
+        crate::keys::check(keys, action)?;
+    }
+    for (i, p) in c.profiles.iter().enumerate() {
+        let which = p.name.clone().unwrap_or_else(|| format!("profile {}", i + 1));
+        if p.host.is_none() && p.dir.is_none() {
+            return Err(format!("profiles: {which} needs host or dir to say where it applies"));
+        }
+        if let Some(col) = p.tab_color.as_deref().filter(|c| !is_hex_color(c)) {
+            return Err(format!("profiles: {which}: tab-color must look like \"#ff3355\", not \"{col}\""));
+        }
+    }
     if let Some(k) = &c.toggle_hotkey {
         k.parse::<tauri_plugin_global_shortcut::Shortcut>()
             .map_err(|e| format!("toggle-hotkey: \"{k}\" isn't a shortcut neoDEX understands ({e})"))?;
     }
     Ok(c)
+}
+
+fn is_hex_color(c: &str) -> bool {
+    c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|ch| ch.is_ascii_hexdigit())
 }
 
 pub fn read() -> ConfigState {
@@ -130,11 +190,13 @@ pub fn read() -> ConfigState {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (false, Config::default(), None),
         Err(e) => (true, Config::default(), Some(e.to_string())),
     };
+    let bindings = crate::keys::effective(&config.keybindings);
     ConfigState {
         path: p.to_string_lossy().into_owned(),
         exists,
         config,
         error,
+        bindings,
     }
 }
 
@@ -157,7 +219,9 @@ pub fn config_create() -> Result<String, String> {
 /// Emit `config-changed` whenever the file is created, edited or removed, and keep the
 /// toggle hotkey in step with it.
 pub fn spawn_watcher(app: AppHandle) {
-    set_hotkey(&app, read().config.toggle_hotkey.as_deref());
+    let first = read();
+    set_hotkey(&app, first.config.toggle_hotkey.as_deref());
+    crate::config_changed(&app, &first);
     std::thread::spawn(move || {
         let stamp = || std::fs::metadata(path()).and_then(|m| m.modified()).ok();
         let mut last: Option<SystemTime> = stamp();
@@ -171,6 +235,7 @@ pub fn spawn_watcher(app: AppHandle) {
                 if state.error.is_none() {
                     set_hotkey(&app, state.config.toggle_hotkey.as_deref());
                 }
+                crate::config_changed(&app, &state);
                 let _ = app.emit("config-changed", state);
             }
         }
@@ -205,7 +270,7 @@ fn set_hotkey(app: &AppHandle, key: Option<&str>) {
 
 /// The hotkey's action: bring neoDEX to the front, or hide it when it already is.
 pub fn toggle_window(app: &AppHandle) {
-    let Some(w) = app.get_webview_window("main") else { return };
+    let Some(w) = crate::windows::current(app) else { return };
     let front = w.is_visible().unwrap_or(false)
         && !w.is_minimized().unwrap_or(false)
         && w.is_focused().unwrap_or(false);
@@ -321,6 +386,14 @@ mod tests {
         assert_eq!(c.scrollback_lines, Some(50_000));
         assert_eq!(c.option_as_alt, Some(false));
         assert_eq!(c.toggle_hotkey.as_deref(), Some("Ctrl+`"));
+        let c = parse(
+            "background-opacity = 0.85\nbackground-blur = true\nfont-ligatures = true\n[keybindings]\n\"Cmd+Shift+E\" = \"split-right\"\n[[profiles]]\nname = \"prod\"\nhost = \"prod-*\"\ntheme = \"crimson\"\ntab-color = \"#ff3355\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.background_opacity, Some(0.85));
+        assert_eq!(c.keybindings.get("Cmd+Shift+E").map(String::as_str), Some("split-right"));
+        assert_eq!(c.profiles[0].host.as_deref(), Some("prod-*"));
+        assert_eq!(c.profiles[0].tab_color.as_deref(), Some("#ff3355"));
     }
 
     #[test]
@@ -332,6 +405,10 @@ mod tests {
         assert!(parse("cursor-style = \"beam\"").unwrap_err().contains("cursor-style"));
         assert!(parse("scrollback-lines = 50").unwrap_err().contains("scrollback-lines"));
         assert!(parse("toggle-hotkey = \"Ctrl+Nope\"").unwrap_err().contains("toggle-hotkey"));
+        assert!(parse("background-opacity = 0.1").unwrap_err().contains("background-opacity"));
+        assert!(parse("[keybindings]\n\"Cmd+E\" = \"fly\"").unwrap_err().contains("isn't an action"));
+        assert!(parse("[[profiles]]\ntheme = \"crimson\"").unwrap_err().contains("needs host or dir"));
+        assert!(parse("[[profiles]]\nhost = \"x\"\ntab-color = \"red\"").unwrap_err().contains("tab-color"));
     }
 
     #[test]

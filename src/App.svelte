@@ -4,6 +4,7 @@
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
+  import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
   import TermArea from "./lib/TermArea.svelte";
   import Icon from "./lib/Icon.svelte";
   import SystemPanel from "./lib/SystemPanel.svelte";
@@ -15,7 +16,8 @@
   import CommandPalette from "./lib/CommandPalette.svelte";
   import FolderMenu from "./lib/FolderMenu.svelte";
   import { loadApps } from "./lib/places.svelte";
-  import { isShown, settings, watchConfig } from "./lib/config.svelte";
+  import { confirm } from "./lib/confirm.svelte";
+  import { boundAction, isShown, settings, watchConfig } from "./lib/config.svelte";
   import ClaudePanel from "./lib/ClaudePanel.svelte";
   import FileViewer from "./lib/FileViewer.svelte";
   import TasksView from "./lib/TasksView.svelte";
@@ -24,10 +26,10 @@
   import CommandsPanel from "./lib/CommandsPanel.svelte";
   import { THEMES, THEME_GROUPS } from "./lib/themes";
   import logo from "../src-tauri/icons/logo-source.jpg";
-  import { TASKS_TAB, TERMINAL_TAB, drag, insertPaths, requestClose, session, setTheme, tabs, toggleTerminalOnly, ui } from "./lib/state.svelte";
+  import { TASKS_TAB, TERMINAL_TAB, drag, insertPaths, requestClose, sendInput, session, setTheme, tabs, toggleTerminalOnly, ui } from "./lib/state.svelte";
   import { isOverdue, taskStore, watchTasks } from "./lib/tasks.svelte";
   import {
-    setConfigFont, closeCurrent, closeTab, cyclePane, focusedPane, newTab, restore, save, saveScrollback, selectTab, snapshot, split, tabNotes, tabState,
+    leaves, setConfigFont, closeCurrent, isMainWindow, adoptTab, newWindow, moveTabToNewWindow, okToCloseWindow, moveTab, type WindowStart, closeTab, cyclePane, focusedPane, newTab, restore, save, saveScrollback, selectTab, snapshot, split, tabNotes, tabState,
     tabTitle, termOpts, terms, toggleZoom, views, zoomFont, reopenClosed, toggleBroadcast, equalize, focusDir, resizePane,
   } from "./lib/terms.svelte";
   import { serveCli } from "./lib/cli";
@@ -43,16 +45,34 @@
       Object.assign(termOpts, {
         cursorStyle: c.cursorStyle ?? "block", cursorBlink: c.cursorBlink ?? true, scrollback: c.scrollbackLines ?? 10_000,
         copyOnSelect: c.copyOnSelect ?? false, optionAsAlt: c.optionAsAlt ?? true, pasteProtection: c.pasteProtection ?? true,
-        notifications: c.notifications ?? true,
+        notifications: c.notifications ?? true, opacity: c.backgroundOpacity ?? 1, ligatures: c.fontLigatures ?? false,
       });
+      document.documentElement.style.setProperty("--alpha", String(termOpts.opacity));
       // The file's theme applies at launch and whenever the file changes; the picker can still switch until then.
       if (s.config.theme && s.config.theme !== ui.theme.id) setTheme(s.config.theme).then((err) => (settings.notice = err));
     })];
     loadApps();
-    invoke<string>("get_start_dir").catch(() => "").then((dir) => restore(dir));
-    const unMenu = listen<string>("menu", (e) => menuAction(e.payload));
-    // `neodex [dir]` while neoDEX is already open: a new tab there, in this window.
-    const unOpen = listen<string>("open-dir", (e) => newTab(e.payload));
+    // The first window brings back the last session; others open with what they were made
+    // for: a tab moved here, or a shell (⌘N).
+    // Then folders, scripts and ssh:// links opened with neoDEX while it was starting.
+    if (isMainWindow) invoke<string>("get_start_dir").catch(() => "").then((dir) => {
+      restore(dir);
+      invoke<OpenRequest[]>("opens_take").catch(() => []).then((rs) => rs.forEach(openRequest));
+    });
+    else invoke<WindowStart | null>("window_adopt").catch(() => null).then((w) => {
+      if (w?.tab) adoptTab(w.tab);
+      if (!terms.tabs.length) newTab(w?.cwd ?? null);
+      terms.ready = true;
+    });
+    // Sent to the focused window only.
+    const win = getCurrentWebviewWindow();
+    const unMenu = win.listen<string>("menu", (e) => menuAction(e.payload));
+    // `neodex [dir]` while neoDEX is open, a folder from Finder, a script, an ssh:// link.
+    const unRun = win.listen<OpenRequest>("open-request", (e) => openRequest(e.payload));
+    // The window's close button, with other windows open: close just this one, asking first.
+    const unClose = win.listen("window-close-requested", async () => {
+      if (await okToCloseWindow()) invoke("window_close").catch(() => {});
+    });
     // The toggle hotkey couldn't be registered, and so on.
     const unNotice = listen<string>("config-notice", (e) => (settings.notice = e.payload));
     // Files dropped from Finder anywhere on the window: type their paths into the focused pane.
@@ -68,7 +88,8 @@
     const onHide = () => saveScrollback(true);
     addEventListener("pagehide", onHide);
     return () => {
-      stops.forEach((f) => f()); unMenu.then((f) => f()); unOpen.then((f) => f()); unDrop.then((f) => f()); unQuit.then((f) => f()); unNotice.then((f) => f());
+      stops.forEach((f) => f()); unMenu.then((f) => f()); unDrop.then((f) => f()); unQuit.then((f) => f()); unNotice.then((f) => f());
+      unRun.then((f) => f()); unClose.then((f) => f());
       clearInterval(sbTimer); removeEventListener("pagehide", onHide);
     };
   });
@@ -104,6 +125,10 @@
     const pane = focusedPane();
     switch (id) {
       case "new-tab": newTab(); break;
+      case "new-window": newWindow(); break;
+      case "move-tab-to-window": if (ui.tab === TERMINAL_TAB) moveTabToNewWindow(terms.active); break;
+      case "secure-input": invoke("secure_input_toggle").catch(() => {}); break;
+      case "make-default": makeDefault(); break;
       case "split-right": if (pane) split(pane.id, "row"); break;
       case "split-down": if (pane) split(pane.id, "col"); break;
       case "close": closeCurrent(); break;
@@ -123,60 +148,105 @@
       case "reopen": reopenClosed(); break;
       case "broadcast": if (ui.tab === TERMINAL_TAB) toggleBroadcast(); break;
       case "equalize": if (ui.tab === TERMINAL_TAB) equalize(); break;
+      case "next-pane": if (ui.tab === TERMINAL_TAB) cyclePane(1); break;
+      case "prev-pane": if (ui.tab === TERMINAL_TAB) cyclePane(-1); break;
+      case "pane-left": case "pane-right": case "pane-up": case "pane-down":
+        if (ui.tab === TERMINAL_TAB) focusDir(id.slice(5) as "left"); break;
+      case "resize-left": case "resize-right": case "resize-up": case "resize-down":
+        if (ui.tab === TERMINAL_TAB) resizePane(id.slice(7) as "left"); break;
     }
   }
 
-  /** Menu shortcuts also handled here: the browser preview has no menu, and in the app a key
-   *  handled here (default prevented) doesn't reach the menu as well. Keys an editor already
-   *  handled (its own ⌘F) are left alone. */
-  function menuKey(e: KeyboardEvent): string | null {
-    if (e.ctrlKey && e.key === "0" && !e.shiftKey) return "equalize";
-    if (e.ctrlKey || e.defaultPrevented) return null;
-    const k = e.key.toLowerCase();
-    if (k === "f" && !e.shiftKey && ui.tab === TERMINAL_TAB) return "find";
-    if (k === "g" && ui.tab === TERMINAL_TAB) return e.shiftKey ? "find-prev" : "find-next";
-    if (k === "=" || k === "+") return "font-bigger";
-    if (k === "-" && !e.shiftKey) return "font-smaller";
-    if (k === "0" && !e.shiftKey) return "font-reset";
-    if (k === "b" && !e.shiftKey) return "terminal-only";
-    if (k === "enter" && e.shiftKey) return "zoom-pane";
-    if (k === "k" && !e.shiftKey && ui.tab === TERMINAL_TAB) return "clear";
-    if (k === "a" && e.shiftKey && ui.tab === TERMINAL_TAB) return "copy-output";
-    if (k === "t" && e.shiftKey) return "reopen";
-    return null;
-  }
-
-  const ARROWS: Record<string, "left" | "right" | "up" | "down"> = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
-
-  // Shortcuts not in the menu: ⌘1–9 tabs, ⌘] / ⌘[ panes, ⌥⌘arrows / ⌃⌘arrows to move between
-  // and resize panes, ⌃⌘F fullscreen.
+  // Every shortcut (the defaults with config.toml's [keybindings]) is matched here as well as
+  // in the menu: the browser preview has no menu, and in the app a key handled here (default
+  // prevented) doesn't reach the menu as well. Keys an editor already handled (its own ⌘F)
+  // are left alone. ⌘1–9 and ⌃⌘F are fixed.
   async function onKey(e: KeyboardEvent) {
-    if (!e.metaKey) return;
-    const arrow = ARROWS[e.key];
-    if (arrow && !e.shiftKey && ui.tab === TERMINAL_TAB && (e.altKey !== e.ctrlKey)) {
+    if (e.defaultPrevented) return;
+    const action = boundAction(e);
+    if (action?.startsWith("text:")) {
+      // Typed text goes to the terminal only when it has the keyboard.
+      if (!document.activeElement?.classList.contains("xterm-helper-textarea")) return;
       e.preventDefault();
-      if (e.altKey) focusDir(arrow); else resizePane(arrow);
+      sendInput(action.slice(5));
       return;
     }
-    if (e.altKey) {
-      if (e.code === "KeyI" && !e.ctrlKey && !e.shiftKey) { e.preventDefault(); menuAction("broadcast"); }
-      return;
-    }
-    const action = menuKey(e);
     if (action) {
       e.preventDefault();
       menuAction(action);
-    } else if (e.ctrlKey && e.key.toLowerCase() === "f") {
+      return;
+    }
+    if (!e.metaKey || e.altKey) return;
+    if (e.ctrlKey && e.code === "KeyF") {
       e.preventDefault();
       const w = getCurrentWindow();
       await w.setFullscreen(!(await w.isFullscreen())).catch(() => {});
-    } else if (!e.ctrlKey && !e.shiftKey && /^[1-9]$/.test(e.key)) {
-      const t = e.key === "9" ? terms.tabs.at(-1) : terms.tabs[Number(e.key) - 1];
+    } else if (!e.ctrlKey && !e.shiftKey && /^Digit[1-9]$/.test(e.code)) {
+      const n = Number(e.code.slice(5));
+      const t = n === 9 ? terms.tabs.at(-1) : terms.tabs[n - 1];
       if (t) { e.preventDefault(); selectTab(t.id); }
-    } else if (!e.ctrlKey && !e.shiftKey && (e.key === "]" || e.key === "[") && ui.tab === TERMINAL_TAB) {
-      e.preventDefault();
-      cyclePane(e.key === "]" ? 1 : -1);
     }
+  }
+
+  /** A folder (Finder's "New neoDEX Tab Here", `neodex dir`), or a script or ssh:// link to
+   *  run: a new tab for it. */
+  type OpenRequest = { kind: "dir"; path: string } | { kind: "run"; cwd: string; command: string };
+  function openRequest(r: OpenRequest) {
+    if (r.kind === "dir") newTab(r.path);
+    else newTab(r.cwd, r.command);
+  }
+
+  /** Ask macOS to open shell scripts and ssh:// links with neoDEX. */
+  async function makeDefault() {
+    const ok = await confirm({
+      title: "Make neoDEX the default terminal?",
+      detail: "Shell scripts (.command, .sh) and ssh:// links will open in neoDEX. macOS may ask you to confirm.",
+      ok: "Make Default",
+    });
+    if (!ok) return;
+    const msg = await invoke<string>("make_default_terminal").catch((e) => `Couldn't change it: ${e}`);
+    settings.notice = msg;
+  }
+
+  // ── Dragging tabs: along the strip to reorder, out of the window for a window of its own ──
+  let dragTab = $state<{ id: number; x: number; y: number; moved: boolean } | null>(null);
+  let justDragged = false;
+  function dragStart(e: PointerEvent, id: number) {
+    if (e.button !== 0 || renaming === id || (e.target as HTMLElement).closest(".x")) return;
+    dragTab = { id, x: e.clientX, y: e.clientY, moved: false };
+    const el = e.currentTarget as HTMLElement;
+    try { el.setPointerCapture(e.pointerId); } catch { /* no such pointer (synthetic event) */ }
+    const move = (ev: PointerEvent) => {
+      if (!dragTab) return;
+      if (!dragTab.moved && Math.hypot(ev.clientX - dragTab.x, ev.clientY - dragTab.y) < 6) return;
+      dragTab.moved = true;
+      // Over another tab in the strip: take its place.
+      const over = [...document.querySelectorAll<HTMLElement>(".tabs .tab.term")].findIndex((t) => {
+        const r = t.getBoundingClientRect();
+        return ev.clientX >= r.left && ev.clientX < r.right && Math.abs(ev.clientY - (r.top + r.height / 2)) < r.height * 2;
+      });
+      const from = terms.tabs.findIndex((t) => t.id === dragTab!.id);
+      if (over >= 0 && over !== from) moveTab(from, over);
+    };
+    const up = (ev: PointerEvent) => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+      const d = dragTab;
+      dragTab = null;
+      if (!d?.moved) return;
+      justDragged = true;
+      // Let go outside the window: the tab gets a window of its own, there.
+      const outside = ev.clientX < 0 || ev.clientY < 0 || ev.clientX > innerWidth || ev.clientY > innerHeight;
+      if (outside && ev.type === "pointerup") moveTabToNewWindow(d.id, { x: ev.screenX - 120, y: ev.screenY - 16 });
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+  }
+  /** The click that ends a drag doesn't also select or rename. */
+  function dragClick(e: MouseEvent) {
+    if (justDragged) { e.stopPropagation(); e.preventDefault(); justDragged = false; }
   }
 
   function startRename(id: number) {
@@ -229,7 +299,12 @@
         {#each terms.tabs as t, i (t.id)}
           {@const st = tabState(t)}
           {@const notes = tabNotes(t)}
+          {@const color = leaves(t.layout).map((id) => terms.panes[id]?.tabColor).find(Boolean)}
+          <!-- Dragging is a pointer shortcut; the menu and palette move tabs from the keyboard. -->
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
           <span class="tab term" class:active={ui.tab === TERMINAL_TAB && terms.active === t.id}
+            class:dragging={dragTab?.id === t.id && dragTab.moved} class:colored={!!color} style:--tab-color={color}
+            onpointerdown={(e) => dragStart(e, t.id)} onclickcapture={dragClick}
             title={[`${tabTitle(t)}${i < 9 ? ` · ⌘${i + 1}` : ""}`, st && badgeLabel[st], ...notes].filter(Boolean).join("\n")}>
             {#if st}<span class="state {st}" aria-label={badgeLabel[st]}></span>{/if}
             {#if renaming === t.id}
@@ -281,7 +356,7 @@
 <QuitPrompt />
 <ConfirmPrompt />
 <FolderMenu />
-<CommandPalette bind:open={palette} onrename={() => startRename(terms.active)} />
+<CommandPalette bind:open={palette} onrename={() => startRename(terms.active)} onaction={menuAction} />
 
 {#if drag.path}
   <div class="drag-ghost" style:left="{drag.x + 12}px" style:top="{drag.y + 8}px">{drag.path.split("/").pop()}</div>
@@ -312,7 +387,7 @@
   main { height: calc(100% - 30px); display: grid; grid-template-columns: 330px minmax(0, 1fr) 300px; gap: 10px; padding: 10px; }
   aside { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
   .center { display: grid; grid-template-rows: minmax(0, 1fr) 260px; gap: 10px; min-width: 0; min-height: 0; overflow: hidden; }
-  .terminal { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--line); background: var(--bg); }
+  .terminal { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--line); background: var(--bg); background: color-mix(in srgb, var(--bg) calc(var(--alpha) * 100%), transparent); }
   .tabs { display: flex; border-bottom: 1px solid var(--line); overflow-x: auto; flex-shrink: 0; }
   .tabs button { background: none; border: 0; color: inherit; font: inherit; cursor: pointer; }
   .tab.file button { padding: 0; }
@@ -323,7 +398,11 @@
   .tab.active { color: var(--accent); background: var(--accent-faint); box-shadow: inset 0 -2px var(--accent); }
   .tab .x { display: flex; opacity: .55; }
   .badge { padding: 0 5px; border-radius: 7px; background: var(--danger); color: var(--bg); font: var(--fs-label) var(--mono); letter-spacing: 0; font-variant-numeric: tabular-nums; }
-  .tab.term { letter-spacing: .02em; font-size: var(--fs-meta); max-width: 220px; }
+  .tab.term { letter-spacing: .02em; font-size: var(--fs-meta); max-width: 220px; touch-action: none; }
+  .tab.term.dragging { opacity: .6; cursor: grabbing; }
+  /* A profile's tab colour (ssh to production in red, say). */
+  .tab.term.colored { box-shadow: inset 0 2px var(--tab-color); }
+  .tab.term.colored.active { box-shadow: inset 0 2px var(--tab-color), inset 0 -2px var(--accent); }
   .tab.term > button:not(.x) { padding: 0; overflow: hidden; text-overflow: ellipsis; }
   .tab.term input { width: 120px; padding: 0 4px; background: var(--bg); color: var(--text); border: 1px solid var(--accent); font: inherit; }
   .tab.add { font: var(--fs-value) var(--label); padding: 2px 12px; }

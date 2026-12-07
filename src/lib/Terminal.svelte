@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { Terminal, type IMarker } from "@xterm/xterm";
   import { FitAddon } from "@xterm/addon-fit";
   import { WebglAddon } from "@xterm/addon-webgl";
@@ -12,13 +12,17 @@
   import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
   import { listen } from "@tauri-apps/api/event";
   import { terminalTheme } from "./themes";
-  import { openFile, session, ui } from "./state.svelte";
+  import { loadTheme, openFile, session, ui } from "./state.svelte";
   import { findPaths, resolvePath } from "./paths";
   import {
-    activeTab, clearSeen, closePane, focusPane, home, leaves, tabOf, tabTitle, isVisible, isWatched, noteDir, noteOutput, takeRestored, termFont, termOpts, terms, views,
+    activeTab, clearSeen, closePane, focusPane, home, leaves, tabOf, tabTitle, isVisible, isWatched, noteDir, noteOutput, takeRestored, termFont, termOpts, terms, views, moving,
   } from "./terms.svelte";
   import Icon from "./Icon.svelte";
   import { confirm } from "./confirm.svelte";
+  import { boundAction, settings } from "./config.svelte";
+  import { matchProfile, sshHost } from "./profiles";
+  import { ligatureRanges } from "./ligatures";
+  import type { Theme } from "./themes";
   import "@xterm/xterm/css/xterm.css";
 
   // One pane: an xterm and its shell. Also tracks what the pane is doing for the tab badges:
@@ -59,8 +63,23 @@
   let results = $state<{ index: number; count: number } | null>(null);
   let findInput = $state<HTMLInputElement>();
 
+  // A [[profiles]] entry for this pane's ssh host or folder: its theme and tab colour.
+  const profile = $derived(matchProfile(settings.state?.config.profiles ?? [], {
+    cwd: pane?.cwd ?? "", host: sshHost(pane?.command), home: home(),
+  }));
+  let profileTheme = $state<Theme | null>(null);
   $effect(() => {
-    const t = terminalTheme(ui.theme);
+    const spec = profile?.theme;
+    const p = untrack(() => terms.panes[paneId]);
+    if (p) p.tabColor = profile?.tabColor ?? null;
+    if (!spec) { profileTheme = null; return; }
+    let current = true;
+    loadTheme(spec).then((t) => { if (current) profileTheme = t; }).catch(() => { if (current) profileTheme = null; });
+    return () => { current = false; };
+  });
+
+  $effect(() => {
+    const t = terminalTheme(profileTheme ?? ui.theme, termOpts.opacity);
     if (term) term.options.theme = t;
   });
 
@@ -78,6 +97,16 @@
     const o = { cursorStyle: termOpts.cursorStyle, cursorBlink: termOpts.cursorBlink, scrollback: termOpts.scrollback, macOptionIsMeta: termOpts.optionAsAlt };
     if (!ready || !term) return;
     for (const [k, v] of Object.entries(o) as [keyof typeof o, never][]) if (term.options[k] !== v) term.options[k] = v;
+  });
+
+  // Font ligatures (config): draw sequences like => and != together, for fonts that have them.
+  $effect(() => {
+    const on = termOpts.ligatures;
+    if (!ready || !term || !on) return;
+    const t = term;
+    const id = t.registerCharacterJoiner(ligatureRanges);
+    t.refresh(0, t.rows - 1);
+    return () => { t.deregisterCharacterJoiner(id); t.refresh(0, t.rows - 1); };
   });
 
   /** The visual bell: the pane's edge flashes briefly. */
@@ -221,7 +250,8 @@
       scrollback: termOpts.scrollback,
       macOptionIsMeta: termOpts.optionAsAlt,
       allowProposedApi: true,
-      theme: terminalTheme(ui.theme),
+      theme: terminalTheme(ui.theme, termOpts.opacity),
+      allowTransparency: true,
     }));
     fit = new FitAddon();
     t.loadAddon(fit);
@@ -296,8 +326,11 @@
     document.fonts.load(`${termFont.size}px "Symbols Nerd Font Mono"`, "\ue5ff").then(() => t.clearTextureAtlas()).catch(() => {});
 
     // Output from the last session goes in first, then the new shell's.
+    // A tab moved from another window brings its screen as it was; otherwise this is output
+    // from the last launch.
+    const adopt = terms.panes[paneId]?.adopt;
     const old = takeRestored(paneId);
-    if (old) t.write(old + RESTORED_RULE);
+    if (old) t.write(adopt === undefined ? old + RESTORED_RULE : old);
 
     // Scrollback for the next launch, serialized only when it changed.
     let saved = "", stale = true, activeAt = 0;
@@ -363,6 +396,13 @@
       find: openFind,
       findStep,
       scrollback,
+      detach: async () => {
+        if (id === undefined) return null;
+        const pty = id;
+        await invoke("pty_detach", { id: pty });
+        await new Promise<void>((r) => t.write("", r)); // what already arrived is on screen
+        return { pty, screen: serializer.serialize({ scrollback: KEEP_LINES }) };
+      },
       activeAt: () => activeAt,
       clear: () => { t.clear(); noteOutput(); },
       copyLastOutput: () => {
@@ -397,15 +437,16 @@
       const p = terms.panes[paneId];
       if (id === undefined || !p) return;
       outputSincePoll = false;
-      const s = await invoke<{ cwd: string | null; program: string | null } | null>("pty_state", { id }).catch(() => null);
+      const s = await invoke<{ cwd: string | null; program: string | null; command?: string[] | null } | null>("pty_state", { id }).catch(() => null);
       if (!s || !alive) return;
       if (s.cwd) setCwd(s.cwd);
       if (integrated) {
         // The prompt marks say when a command runs; polling only names the program.
-        if (!running) p.program = null;
-        else if (s.program) p.program = s.program;
+        if (!running) { p.program = null; p.command = null; }
+        else if (s.program) { p.program = s.program; p.command = s.command ?? null; }
         return;
       }
+      p.command = s.command ?? null;
       if (s.program && !p.program) p.startedAt = Date.now();
       if (!s.program && p.program) {
         const took = Date.now() - p.startedAt;
@@ -433,8 +474,18 @@
 
     const onData = new Channel<ArrayBuffer | number[]>();
     let ran = false;
+    // Flow control: when xterm falls behind (cat of a huge log), pause the shell's output at
+    // the source until it catches up, so the window stays responsive and ^C works.
+    let pending = 0, paused = false;
+    const HIGH = 2 * 1024 * 1024, LOW = 256 * 1024;
     onData.onmessage = (chunk) => {
-      t.write(new Uint8Array(chunk));
+      const bytes = new Uint8Array(chunk);
+      pending += bytes.length;
+      if (!paused && pending > HIGH && id !== undefined) { paused = true; invoke("pty_pause", { id, paused: true }).catch(() => {}); }
+      t.write(bytes, () => {
+        pending -= bytes.length;
+        if (paused && pending < LOW && id !== undefined) { paused = false; invoke("pty_pause", { id, paused: false }).catch(() => {}); }
+      });
       stale = true;
       outputSincePoll = true;
       activeAt = Date.now();
@@ -451,14 +502,23 @@
       }
     };
     const { cols, rows } = t;
-    invoke<number>("pty_spawn", { cols, rows, cwd: pane?.startCwd ?? null, pane: paneId, onData })
+    const start = adopt !== undefined
+      ? invoke("pty_attach", { id: adopt, onData }).then(() => {
+          const p = terms.panes[paneId];
+          if (p) delete p.adopt;
+          // A program drawing full-screen (vim, htop) redraws on a size change.
+          invoke("pty_resize", { id: adopt, cols, rows: Math.max(1, rows - 1) }).catch(() => {});
+          return adopt;
+        })
+      : invoke<number>("pty_spawn", { cols, rows, cwd: pane?.startCwd ?? null, pane: paneId, onData });
+    start
       .then((sid) => {
         if (!alive) return void invoke("pty_kill", { id: sid }).catch(() => {});
         id = sid;
         const p = terms.panes[paneId];
         if (p) p.pty = sid;
         poll();
-        if (t.cols !== cols || t.rows !== rows) invoke("pty_resize", { id, cols: t.cols, rows: t.rows }).catch(() => {});
+        if (adopt !== undefined || t.cols !== cols || t.rows !== rows) invoke("pty_resize", { id, cols: t.cols, rows: t.rows }).catch(() => {});
       })
       .catch((e) => t.write(`\r\n\x1b[31mfailed to start shell: ${e}\x1b[0m\r\n`));
 
@@ -470,21 +530,14 @@
       closePane(paneId);
     });
 
-    // ⌘↑ / ⌘↓ jump between prompts. Find and font-size shortcuts are handled by the app (or
-    // the menu); keep xterm from sending them to the shell as escape sequences.
+    // ⌘↑ / ⌘↓ jump between prompts. Keys bound to actions or text (the menu's shortcuts and
+    // config.toml's [keybindings]) are the app's: keep xterm from sending them to the shell.
     t.attachCustomKeyEventHandler((e) => {
-      if (!e.metaKey) return true;
-      // ⌥⌘ / ⌃⌘ arrows move between and resize panes, ⌥⌘I broadcasts, ⌃⌘0 equalizes: the app's.
-      if (e.ctrlKey || e.altKey) return !(/^Arrow/.test(e.key) || (e.altKey && e.code === "KeyI") || (e.ctrlKey && e.key === "0"));
-      if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-        if (e.type === "keydown" && !e.shiftKey) {
-          e.preventDefault();
-          jumpPrompt(e.key === "ArrowUp" ? -1 : 1);
-        }
+      if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        if (e.type === "keydown") { e.preventDefault(); jumpPrompt(e.key === "ArrowUp" ? -1 : 1); }
         return false;
       }
-      if (e.key === "Enter" && e.shiftKey) return false; // ⇧⌘↩ zooms the pane
-      return !["f", "g", "=", "+", "-", "0", "k", "a"].includes(e.key.toLowerCase());
+      return !boundAction(e);
     });
 
     // Copy on select (config).
@@ -556,6 +609,17 @@
       if (text) alert("attention", text);
       return true;
     });
+    // OSC 52: a program sets the clipboard (vim, tmux and remote shells over ssh use this to
+    // copy). Writing only: a program can never read the clipboard this way.
+    t.parser.registerOscHandler(52, (d) => {
+      const data = d.slice(d.indexOf(";") + 1);
+      if (!data || data === "?" || data.length > 1_000_000) return true;
+      try {
+        const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+        navigator.clipboard.writeText(new TextDecoder().decode(bytes)).catch(() => {});
+      } catch { /* not base64 */ }
+      return true;
+    });
     // OSC 7: the shell's folder, as file://host/url-encoded-path.
     t.parser.registerOscHandler(7, (d) => {
       const m = /^file:\/\/([^/]*)(\/.*)$/.exec(d);
@@ -597,7 +661,7 @@
           }
         }
         running = false;
-        if (p) { p.program = null; if (titleWhileRunning) p.title = ""; }
+        if (p) { p.program = null; p.command = null; if (titleWhileRunning) p.title = ""; }
         titleWhileRunning = false;
       }
       return true;
@@ -617,7 +681,8 @@
       unExit.then((f) => f());
       ro.disconnect();
       views.delete(paneId);
-      if (id !== undefined) invoke("pty_kill", { id }).catch(() => {});
+      // A pane moving to another window keeps its shell.
+      if (id !== undefined && !moving.delete(paneId)) invoke("pty_kill", { id }).catch(() => {});
       if (session.id === id) session.id = undefined;
       t.dispose();
       term = undefined;

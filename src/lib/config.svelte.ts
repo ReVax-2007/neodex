@@ -1,5 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { compile, glyphs, lookup, type Binding } from "./keys";
+import { DEFAULT_BINDINGS } from "./defaultBindings";
+import type { Profile } from "./profiles";
 
 // ~/.config/neodex/config.toml (src-tauri/src/config.rs), reloaded when the file changes.
 
@@ -7,9 +10,24 @@ export interface Config {
   theme?: string | null; fontFamily?: string | null; fontSize?: number | null; hidePanels: string[];
   cursorStyle?: "block" | "bar" | "underline" | null; cursorBlink?: boolean | null; scrollbackLines?: number | null;
   copyOnSelect?: boolean | null; optionAsAlt?: boolean | null; pasteProtection?: boolean | null; toggleHotkey?: string | null;
-  notifications?: boolean | null;
+  notifications?: boolean | null; backgroundOpacity?: number | null; backgroundBlur?: boolean | null; fontLigatures?: boolean | null;
+  keybindings?: Record<string, string>; profiles?: Profile[];
 }
-export interface ConfigState { path: string; exists: boolean; config: Config; error: string | null }
+export interface ConfigState { path: string; exists: boolean; config: Config; error: string | null; bindings: Binding[] }
+
+let compiled = compile(DEFAULT_BINDINGS), compiledFrom: Binding[] = DEFAULT_BINDINGS;
+/** What a key press is bound to: an action id, "text:…", or null. */
+export function boundAction(e: KeyboardEvent): string | null {
+  const list = settings.state?.bindings ?? DEFAULT_BINDINGS;
+  if (list !== compiledFrom) { compiled = compile(list); compiledFrom = list; }
+  return lookup(e, compiled);
+}
+
+/** An action's shortcut as the menu shows it (⇧⌘D), with the user's own taking precedence. */
+export function shortcutFor(action: string): string | undefined {
+  const keys = (settings.state?.bindings ?? DEFAULT_BINDINGS).filter((b) => b.action === action).at(-1)?.keys;
+  return keys ? glyphs(keys) : undefined;
+}
 
 export type Panel = "battery" | "processes" | "network" | "commands" | "tasks" | "claude" | "this-mac";
 

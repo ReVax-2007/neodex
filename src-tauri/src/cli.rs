@@ -126,7 +126,14 @@ pub fn handle(app: &AppHandle, mut req: tiny_http::Request) {
     let id = cli.next_id.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = channel();
     cli.waiting.lock().unwrap().insert(id, tx);
-    let _ = app.emit("cli-request", CliRequest { id, argv, pane });
+    // To the window showing the pane it was run in, else the one you're using.
+    let target = pane
+        .and_then(|p| crate::pty::window_of_pane(app, p))
+        .and_then(|l| app.get_webview_window(&l))
+        .or_else(|| crate::windows::current(app));
+    if let Some(w) = target {
+        let _ = w.emit_to(w.label(), "cli-request", CliRequest { id, argv, pane });
+    }
     let answer = rx.recv_timeout(ANSWER_TIMEOUT);
     cli.waiting.lock().unwrap().remove(&id);
     match answer {

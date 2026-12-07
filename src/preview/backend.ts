@@ -251,6 +251,17 @@ export function createBackend(opts: PreviewOptions) {
         return id;
       }
       case "pty_write": typers.get(args.id)?.(args.data); return null;
+      case "pty_pause": case "pty_detach": return null;
+      // A tab moved to another window: its shell now prints there.
+      case "pty_attach": { const sh = shells.get(args.id); if (!sh) throw "no such session"; sh.ch = args.onData; return null; }
+      // The preview has one window: keep what a new one would open with, for checking.
+      case "window_new": (window as any).__previewWindows = [...((window as any).__previewWindows ?? []), args]; console.info("[preview] new window", args); return null;
+      case "window_adopt": case "window_close": return null;
+      case "window_close_if_others": return false;
+      case "opens_take": return [];
+      case "secure_input_toggle": return true;
+      case "make_default_terminal": return "neoDEX now opens shell scripts and ssh:// links.";
+      case "tmux_sessions": return [{ name: "work", windows: 3, attached: false }, { name: "notes", windows: 1, attached: true }];
       case "pty_kill": shells.delete(args.id); typers.delete(args.id); return null;
       case "pty_resize": case "set_unsaved": case "cli_respond": return null;
       case "pty_cwd": return shells.get(args.id)?.cwd ?? null;

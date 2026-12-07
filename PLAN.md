@@ -23,6 +23,9 @@ Using neoDEX: [README.md](README.md). Settings and themes: [docs/configuration.m
 | Gemini CLI and Aider approvals | Gemini CLI's hooks use a different event and decision format; Aider has no approval hook |
 | Distribution | Developer ID signing and notarization (needs an Apple Developer account), auto-update, universal build |
 | Windows and Linux | ConPTY via portable-pty; WebView2 / WebKitGTK testing |
+| tmux control mode (`tmux -CC`) | tmux windows as native tabs, as iTerm2 does. Large: a protocol parser and a second source of panes |
+| Native renderer | Text is drawn by xterm.js (WebGL) in a webview. Flow control keeps huge outputs from freezing the UI, but raw throughput and memory stay behind Ghostty's GPU renderer; closing that gap means replacing the web terminal |
+| Restore every window | Only the first window's tabs come back after a relaunch |
 
 ## Improvements done
 
@@ -50,6 +53,12 @@ Using neoDEX: [README.md](README.md). Settings and themes: [docs/configuration.m
 | Pane focus by direction (⌥⌘ arrows), resize (⌃⌘ arrows), equalize (⌃⌘0) | Dec 3, second batch |
 | Broadcast input to all panes in a tab (⌥⌘I) | Dec 3, second batch |
 | macOS notifications, visual bell | Dec 3, second batch |
+| Multiple windows (⌘N), drag tabs to reorder or out into a new window | Dec 7 batch |
+| Finder "New neoDEX Tab Here", `.command` / `.sh` files, `ssh://` links, default terminal | Dec 7 batch |
+| Output coalescing and flow control for large outputs | Dec 7 batch |
+| Custom keybindings, per-host and per-folder profiles | Dec 7 batch |
+| Background transparency and blur, font ligatures, Secure Keyboard Entry | Dec 7 batch |
+| tmux session attach from the palette, OSC 52 clipboard | Dec 7 batch |
 
 ## Open questions
 

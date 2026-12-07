@@ -103,9 +103,10 @@ export function alpha(hex: string, a: number): string {
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
 }
 
-export function terminalTheme(t: Theme): ITheme {
+/** xterm colours for a theme; `opacity` below 1 lets the window's background show through. */
+export function terminalTheme(t: Theme, opacity = 1): ITheme {
   return {
-    background: t.bg,
+    background: opacity < 1 ? alpha(t.bg, opacity) : t.bg,
     foreground: t.text,
     cursor: t.accent,
     cursorAccent: t.bg,

@@ -91,6 +91,20 @@ While neoDEX is in the background these also post a macOS notification (turn off
 
 The flag clears when you look at the pane. A tab also turns green when a command that ran 5 s or more finishes in a pane you aren't looking at. When neoDEX isn't focused, a command of 30 s or more bounces the Dock icon as it finishes.
 
+## macOS integration
+
+- **New neoDEX Tab Here:** right-click a folder in Finder › Services (or select it and use Finder › Services). It opens a tab in that folder, in the window you used last. If the item is missing, open neoDEX once, then run `/System/Library/CoreServices/pbs -update`, and check System Settings › Keyboard › Keyboard Shortcuts › Services.
+- **Scripts and ssh:// links:** **neoDEX › Make neoDEX the Default Terminal** asks macOS to open `.command` and shell script files, and `ssh://` links, with neoDEX. macOS may ask you to confirm. A script runs in a new tab in its own folder; `ssh://user@host:2222` runs `ssh -p 2222 user@host`. Links are checked strictly before anything is typed into a shell: a host or user with unusual characters is refused. neoDEX never changes the default on its own.
+- **Folders dropped on the Dock icon** or opened with `open -a neoDEX ~/code` open as a new tab.
+- **Secure Keyboard Entry** (neoDEX menu, or the palette): turns on macOS's secure input while a neoDEX window is in front, so other apps (keyloggers, but also tools like text expanders) can't read your keystrokes. It turns off when you switch to another app and back on when you return. It lasts until you quit.
+
+## tmux
+
+neoDEX doesn't replace tmux's own windows with native tabs (iTerm2's `tmux -CC` mode). What it does:
+
+- The command palette lists running sessions ("tmux: attach work", with their window count) and opens each in a new tab; "tmux: new session" starts one.
+- OSC 52 clipboard: copying in tmux (with `set -g set-clipboard on`), in vim or in a shell over ssh puts the text on the Mac clipboard. Requests to read the clipboard are ignored.
+
 ## Get It Done
 
 The Tasks tab and the Tasks panel under Network share one task list with the [Get It Done](~/Desktop/To-Do-Manager) terminal app. They use its SQLite database:

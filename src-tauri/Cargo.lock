@@ -2401,6 +2401,9 @@ dependencies = [
  "directories",
  "libc",
  "muda",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "portable-pty",
  "rusqlite",
  "serde",
@@ -2414,6 +2417,7 @@ dependencies = [
  "tiny_http",
  "toml 0.9.12+spec-1.1.0",
  "ureq",
+ "window-vibrancy",
 ]
 
 [[package]]

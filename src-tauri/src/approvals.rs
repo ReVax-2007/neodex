@@ -126,7 +126,7 @@ fn handle(app: AppHandle, mut req: tiny_http::Request) {
         .unwrap()
         .insert(id, (request.clone(), tx));
     let _ = app.emit("approval-request", request);
-    if let Some(w) = app.get_webview_window("main") {
+    if let Some(w) = crate::windows::current(&app) {
         let _ = w.request_user_attention(Some(UserAttentionType::Informational));
     }
 
