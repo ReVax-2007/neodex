@@ -28,6 +28,7 @@ struct TerminalHost: NSViewRepresentable {
 struct RootView: View {
     @EnvironmentObject var ui: UIModel
     let terminal: TerminalContainer
+    let side: SideModels
 
     var body: some View {
         let p = ui.palette
@@ -43,6 +44,9 @@ struct RootView: View {
                 }
                 .background(p.bg)
                 .overlay(Rectangle().stroke(p.line, lineWidth: 1))
+                if !ui.terminalOnly {
+                    RightColumn(side: side).frame(width: 300)
+                }
             }
             .padding(ui.terminalOnly ? 0 : 10)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -197,7 +201,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
     let window: NSWindow
     let terminal = TerminalContainer()
 
-    init(ui: UIModel, stats: StatsModel) {
+    init(ui: UIModel, stats: StatsModel, side: SideModels) {
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -208,7 +212,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.minSize = NSSize(width: 720, height: 420)
-        window.contentView = NSHostingView(rootView: RootView(terminal: terminal).environmentObject(ui).environmentObject(stats))
+        window.contentView = NSHostingView(rootView: RootView(terminal: terminal, side: side).environmentObject(ui).environmentObject(stats))
         window.delegate = self
         applyTheme(ui.theme, opacity: ui.config.backgroundOpacity ?? 1)
         window.center()

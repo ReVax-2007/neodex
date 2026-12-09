@@ -103,12 +103,23 @@ struct Bar: View {
     }
 }
 
-/// A small line chart, newest value at the right, with faint guide lines.
+/// A small line chart, newest value at the right, with faint guide lines. The first series
+/// is drawn in the accent colour with a fill; others are lines in their own colour.
 struct LineChart: View {
     @EnvironmentObject var ui: UIModel
-    let data: [Double]
+    let series: [([Double], Color?)]
     let max: Double
     var height: CGFloat = 40
+
+    init(data: [Double], max: Double, height: CGFloat = 40) {
+        self.init(series: [(data, nil)], max: max, height: height)
+    }
+
+    init(series: [([Double], Color?)], max: Double, height: CGFloat = 40) {
+        self.series = series
+        self.max = max
+        self.height = height
+    }
 
     var body: some View {
         let p = ui.palette
@@ -120,20 +131,23 @@ struct LineChart: View {
                 guide.addLine(to: CGPoint(x: size.width, y: y))
                 ctx.stroke(guide, with: .color(p.accentFaint), lineWidth: 1)
             }
-            guard data.count > 1 else { return }
             let top = Swift.max(max, 1e-9)
-            let step = size.width / CGFloat(data.count - 1)
-            var line = Path()
-            for (i, v) in data.enumerated() {
-                let pt = CGPoint(x: CGFloat(i) * step, y: size.height - CGFloat(Swift.min(v, top) / top) * (size.height - 2) - 1)
-                if i == 0 { line.move(to: pt) } else { line.addLine(to: pt) }
+            for (n, (data, color)) in series.enumerated() where data.count > 1 {
+                    let step = size.width / CGFloat(Swift.max(data.count, 2) - 1)
+                var line = Path()
+                for (i, v) in data.enumerated() {
+                    let pt = CGPoint(x: CGFloat(i) * step, y: size.height - CGFloat(Swift.min(v, top) / top) * (size.height - 2) - 1)
+                    if i == 0 { line.move(to: pt) } else { line.addLine(to: pt) }
+                }
+                ctx.stroke(line, with: .color(color ?? p.accent), lineWidth: 1.4)
+                if n == 0 {
+                    var fill = line
+                    fill.addLine(to: CGPoint(x: size.width, y: size.height))
+                    fill.addLine(to: CGPoint(x: 0, y: size.height))
+                    fill.closeSubpath()
+                    ctx.fill(fill, with: .color((color ?? p.accent).opacity(0.1)))
+                }
             }
-            ctx.stroke(line, with: .color(p.accent), lineWidth: 1.4)
-            var fill = line
-            fill.addLine(to: CGPoint(x: size.width, y: size.height))
-            fill.addLine(to: CGPoint(x: 0, y: size.height))
-            fill.closeSubpath()
-            ctx.fill(fill, with: .color(p.accent.opacity(0.1)))
         }
         .frame(height: height)
     }

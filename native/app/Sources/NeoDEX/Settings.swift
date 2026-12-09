@@ -30,6 +30,10 @@ final class UIModel: ObservableObject {
     var closeTab: (Int) -> Void = { _ in }
     /// The engine needs the new colours.
     var themeChanged: (Theme) -> Void = { _ in }
+    /// Run a command line in the focused pane (`insert`: only type it). nil, or why not.
+    var runCommand: (_ line: String, _ insert: Bool) -> String? = { _, _ in "No terminal" }
+
+    func shows(_ panel: String) -> Bool { !config.hidePanels.contains(panel) }
 
     init() {
         config = FileConfig.read()
@@ -69,6 +73,8 @@ struct FileConfig {
     var fontFamily: String?
     var fontSize: Double?
     var backgroundOpacity: Double?
+    /// Panels to leave out: battery, processes, network, commands, tasks, claude, this-mac.
+    var hidePanels: [String] = []
 
     static func read() -> FileConfig {
         let path = NSHomeDirectory() + "/.config/neodex/config.toml"
@@ -87,6 +93,11 @@ struct FileConfig {
             case "font-family": c.fontFamily = string
             case "font-size": c.fontSize = Double(value)
             case "background-opacity": c.backgroundOpacity = Double(value).map { min(1, max(0.2, $0)) }
+            case "hide-panels":
+                c.hidePanels = value.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                    .split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
+                    .filter { !$0.isEmpty }
             default: break
             }
         }

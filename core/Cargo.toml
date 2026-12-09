@@ -2,9 +2,14 @@
 name = "neodex-core"
 version = "0.1.0"
 edition = "2021"
-description = "neoDEX's shared core: system stats, battery and processes. Used by the Tauri app and the native app."
+description = "neoDEX's shared core: stats, battery, processes, network, commands, tasks, Claude usage, About. Used by the Tauri app and the native app."
 
 [dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+directories = "6"
 libc = "0.2"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde_json = "1.0.154"
+ureq = "3.5.2"
 serde = { version = "1.0.229", features = ["derive"] }
 sysinfo = "0.40.4"

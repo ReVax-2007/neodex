@@ -5,7 +5,6 @@ mod commands;
 mod config;
 mod cli;
 mod fs;
-mod http;
 mod keys;
 mod macos;
 mod net;

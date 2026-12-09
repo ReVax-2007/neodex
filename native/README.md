@@ -10,7 +10,7 @@ Tauri app, which stays installed and working until this one does everything it d
 | `neodexd` (Rust, this folder) | A background process that owns every shell. Quitting or crashing the app leaves them running; reopening shows them again. Also keeps workspaces (tabs, splits, floating panes) and saves them so they can be brought back after a reboot. | Zellij and tmux sessions |
 | `NeoDEX.app` (Swift, AppKit + SwiftUI) | Windows, tabs, splits, floating panes, the side panels, the command palette and the session manager. | eDEX-UI's look, the current neoDEX |
 | libghostty | Ghostty's terminal engine and Metal renderer, one per pane. Each pane runs `neodexd attach-pane <id>`, so the shell lives in `neodexd`, not in the app. | Ghostty |
-| Rust core (`core/`, shared with the Tauri app) | Stats and power so far; network, approvals, Get It Done tasks and config move in as their panels do. `native/corelib` wraps it in a C interface (JSON strings) for Swift. | The current neoDEX |
+| Rust core (`core/`, shared with the Tauri app) | Stats, power, network, shell commands, Get It Done tasks, Claude usage and About; approvals and config move in next. `native/corelib` wraps it in a C interface (JSON strings) for Swift. | The current neoDEX |
 
 ## Zellij ideas, and where they live
 
@@ -69,7 +69,7 @@ cd ../.. && ./build.sh          # builds neodexd and corelib, then native/build/
 
 Run `native/build/NeoDEX.app`. It shows the workspace `main` (or `$NEODEX_WORKSPACE`), starting `neodexd` if needed.
 
-The window is laid out like neoDEX: header with the theme menu, the System panel (clock, CPU, memory, battery, top processes) on the left, tabs and terminals in the middle. The theme comes from `theme` in `~/.config/neodex/config.toml` if set, else the last one picked in the menu; `font-family`, `font-size` and `background-opacity` there apply too. The terminals get the theme's colours through Ghostty's engine settings. Anything else for the engine goes in `~/Library/Application Support/neoDEX/engine.conf`, in Ghostty's config format, and wins over neoDEX's.
+The window is laid out like neoDEX: header with the theme menu, the System panel (clock, CPU, memory, battery, top processes) on the left, tabs and terminals in the middle, and on the right Network, Commands (click runs one in the focused pane, ⌥-click only types it), Tasks (Get It Done's list), Claude usage and This Mac. The theme comes from `theme` in `~/.config/neodex/config.toml` if set, else the last one picked in the menu; `font-family`, `font-size`, `background-opacity` and `hide-panels` there apply too. The terminals get the theme's colours through Ghostty's engine settings. Anything else for the engine goes in `~/Library/Application Support/neoDEX/engine.conf`, in Ghostty's config format, and wins over neoDEX's.
 
 In the app:
 
@@ -84,7 +84,7 @@ In the app:
 2. **libghostty build** (done): Ghostty 1.4.0 built as `GhosttyKit.xcframework`.
 3. **App shell** (done): AppKit windows, each pane a libghostty surface running `neodexd attach-pane`.
 4. **Tabs, splits, floating panes** (done) from `neodexd` workspaces, changed with Ghostty's keybindings. Still to come: a session manager window (switch, rename, resurrect, forget), and saving divider drags.
-5. **Panels** in SwiftUI over the shared Rust core. Done: theme, layout, System panel. Still to come: Network, Commands, Tasks, Claude and This Mac on the right, Files at the bottom, command palette, approvals popup.
+5. **Panels** in SwiftUI over the shared Rust core. Done: theme, layout, System panel, the right column. Still to come: Files at the bottom, command palette, approvals popup, the TASKS tab.
 6. **Parity** with the Tauri app (keybindings, profiles, Finder service, notifications), then switch.
 
 ## Limits now

@@ -91,6 +91,10 @@ fn sessions_outlive_terminals_and_workspaces_come_back() {
     proto::write_frame(&mut w, proto::INPUT, b"echo still-$((1+1))\r").unwrap();
     read_until(&mut r, "still-2");
 
+    // Another client can type into the pane (the Commands panel does).
+    ask(&mut c, Request::Input { pane: first, text: "echo typed-$((2+3))\r".into() });
+    read_until(&mut r, "typed-5");
+
     // The daemon knows the pane's folder (from the kernel, no shell hooks needed).
     let info = ask(&mut c, Request::PaneInfo { pane: first });
     let cwd = info["cwd"].as_str().unwrap().to_string();

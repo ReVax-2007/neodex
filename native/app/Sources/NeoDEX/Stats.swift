@@ -69,12 +69,28 @@ struct SystemInfo: Codable {
     let effCores: Int?
 }
 
+/// How often background work repeats: seconds while neoDEX is in front, behind other
+/// apps, and hidden or minimized.
+@MainActor
+enum Pace {
+    static func every(_ focused: Double, _ unfocused: Double, _ hidden: Double) -> Double {
+        let visible = NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized } && !NSApp.isHidden
+        return !visible ? hidden : NSApp.isActive ? focused : unfocused
+    }
+}
+
 /// Calls into the Rust core: a JSON string, decoded, then freed.
 enum Core {
     static func decode<T: Decodable>(_ p: UnsafeMutablePointer<CChar>?) -> T? {
         guard let p else { return nil }
         defer { neodex_string_free(p) }
         return try? JSONDecoder().decode(T.self, from: Data(bytes: p, count: strlen(p)))
+    }
+
+    static func string(_ p: UnsafeMutablePointer<CChar>?) -> String? {
+        guard let p else { return nil }
+        defer { neodex_string_free(p) }
+        return String(cString: p)
     }
 
     static func findProcesses(_ query: String, sort: String) -> [Proc] {
@@ -143,8 +159,7 @@ final class StatsModel: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 if let snap { self.update(snap) }
-                let visible = NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized } && !NSApp.isHidden
-                let every: Double = !visible ? 30 : NSApp.isActive ? 2 : 5
+                let every = Pace.every(2, 5, 30)
                 DispatchQueue.main.asyncAfter(deadline: .now() + every) { [weak self] in self?.tick() }
                 if self.filter.trimmingCharacters(in: .whitespaces) != "" { self.refreshMatches() }
             }

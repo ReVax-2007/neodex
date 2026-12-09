@@ -43,6 +43,8 @@ pub enum Request {
     Rename { name: String, to: String },
     /// A pane's folder and foreground program.
     PaneInfo { pane: u32 },
+    /// Type text into a pane, as if from the keyboard (`\r` runs a command line).
+    Input { pane: u32, text: String },
     /// Save everything and exit (shells end).
     Stop,
 }

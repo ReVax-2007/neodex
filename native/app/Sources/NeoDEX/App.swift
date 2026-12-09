@@ -25,11 +25,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             return
         }
         stats = StatsModel()
-        main = MainWindow(ui: ui, stats: stats)
+        main = MainWindow(ui: ui, stats: stats, side: SideModels(ui))
         ui.selectTab = { [weak self] i in self?.selectTab(i) }
         ui.newTab = { [weak self] in self?.newTab(from: nil) }
         ui.closeTab = { [weak self] i in self?.closeTab(at: i) }
         ui.themeChanged = { [weak self] t in self?.themeChanged(t) }
+        ui.runCommand = { [weak self] line, insert in
+            guard let self else { return "No terminal" }
+            return self.run(line, insert: insert)
+        }
         do {
             daemon = try Daemon()
             let known = try daemon.list().first { $0.name == name }
@@ -263,6 +267,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         let all = c.panes
         guard let i = all.firstIndex(where: { $0 === pane }), all.count > 1 else { return }
         main.window.makeFirstResponder(all[(i + (next ? 1 : all.count - 1)) % all.count])
+    }
+
+    /// Run a command line at the focused pane's prompt, as if typed (^E^U first clears
+    /// anything half-typed). Refused while a program runs there, since it would get the
+    /// keys; `insert` only types it. nil, or why not.
+    private func run(_ line: String, insert: Bool) -> String? {
+        guard let pane = lastFocused ?? tabs[ui.activeTab].panes.first else { return "No terminal pane to run it in" }
+        do {
+            if insert {
+                try daemon.input(pane.id, line)
+            } else {
+                let info = try daemon.request("pane_info", ["pane": pane.id]) as? [String: Any]
+                if info?["program"] is String {
+                    return "A program is running in this pane; quit it first, or ⌥-click to type the command into it"
+                }
+                try daemon.input(pane.id, "\u{05}\u{15}\(line)\r")
+            }
+        } catch {
+            return "\(error)"
+        }
+        main.window.makeFirstResponder(pane)
+        return nil
     }
 
     func titleChanged(_ pane: PaneView) {

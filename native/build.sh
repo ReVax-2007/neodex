@@ -8,7 +8,8 @@ config="${1:-release}"
 
 [ -d vendor/ghostty/macos/GhosttyKit.xcframework ] || { echo "Build GhosttyKit first (README.md)"; exit 1; }
 (cd neodexd && cargo build --release)
-(cd corelib && cargo build --release)
+# The app supports macOS 13, so the C code in the core (SQLite, TLS) is built for it too.
+(cd corelib && MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release)
 (cd app && swift build -c "$config")
 
 app=build/NeoDEX.app

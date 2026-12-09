@@ -580,6 +580,14 @@ fn run(shared: &Shared, req: Request) -> Result<Value, String> {
                 .and_then(procinfo::name);
             Ok(json!(PaneInfo { cwd, program }))
         }
+        Request::Input { pane, text } => {
+            let p = st.panes.get_mut(&pane).ok_or(format!("no pane {pane}"))?;
+            p.writer
+                .write_all(text.as_bytes())
+                .and_then(|_| p.writer.flush())
+                .map_err(|e| e.to_string())?;
+            Ok(Value::Null)
+        }
         Request::Stop => unreachable!("handled by the connection"),
     }
 }

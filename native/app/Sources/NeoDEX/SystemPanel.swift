@@ -13,10 +13,10 @@ struct SystemColumn: View {
             ClockPanel()
             CPUPanel()
             MemoryPanel()
-            if stats.snap?.power.battery != nil || !(stats.snap?.power.devices.isEmpty ?? true) {
+            if ui.shows("battery"), stats.snap?.power.battery != nil || !(stats.snap?.power.devices.isEmpty ?? true) {
                 BatteryPanel()
             }
-            ProcessPanel()
+            if ui.shows("processes") { ProcessPanel() }
         }
     }
 }

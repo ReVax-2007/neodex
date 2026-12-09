@@ -123,6 +123,8 @@ final class Daemon {
         try request("set_layout", ["name": name, "workspace": obj])
     }
     func killPane(_ id: UInt32) throws { try request("kill_pane", ["pane": id]) }
+    /// Type into a pane, as if from the keyboard.
+    func input(_ id: UInt32, _ text: String) throws { try request("input", ["pane": id, "text": text]) }
     func paneCwd(_ id: UInt32) -> String? {
         (try? request("pane_info", ["pane": id]) as? [String: Any])?["cwd"] as? String
     }

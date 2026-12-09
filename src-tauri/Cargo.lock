@@ -2397,8 +2397,6 @@ dependencies = [
 name = "neodex"
 version = "0.1.0"
 dependencies = [
- "chrono",
- "directories",
  "libc",
  "muda",
  "neodex-core",
@@ -2406,7 +2404,6 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "portable-pty",
- "rusqlite",
  "serde",
  "serde_json",
  "sysinfo",
@@ -2417,7 +2414,6 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tiny_http",
  "toml 0.9.12+spec-1.1.0",
- "ureq",
  "window-vibrancy",
 ]
 
@@ -2425,9 +2421,14 @@ dependencies = [
 name = "neodex-core"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "directories",
  "libc",
+ "rusqlite",
  "serde",
+ "serde_json",
  "sysinfo",
+ "ureq",
 ]
 
 [[package]]
