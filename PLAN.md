@@ -16,6 +16,10 @@ A fullscreen sci-fi terminal and system monitor for macOS, in the spirit of [eDE
 
 Using neoDEX: [README.md](README.md). Settings and themes: [docs/configuration.md](docs/configuration.md). The command line: [docs/cli.md](docs/cli.md). Claude Code, notifications and Get It Done: [docs/integrations.md](docs/integrations.md). Stack and modules: [docs/architecture.md](docs/architecture.md). Building and testing: [docs/development.md](docs/development.md).
 
+## Native neoDEX
+
+A native macOS app (Swift, AppKit/SwiftUI, Ghostty's engine) is being built in [native/](native/README.md), beside this one. Its first part, `neodexd`, is done: shells that outlive the app, workspaces with tabs, splits and floating panes, layout files, and saved workspaces that can be resurrected (the Zellij and tmux ideas).
+
 ## Roadmap
 
 | Next | Notes |

@@ -1,0 +1,601 @@
+//! The daemon: owns every pane's shell, keeps workspaces, saves them for resurrection.
+//!
+//! Locking: one mutex over all state. Pane output is written to attached clients while it
+//! is held, so client sockets get a write timeout; a client that can't keep up is dropped
+//! (it can attach again and gets the replay).
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::io::AsRawFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use serde_json::{json, Value};
+
+use crate::layout::{self, Workspace};
+use crate::paths;
+use crate::procinfo;
+use crate::proto::{self, Hello, PaneInfo, Reply, Request, Summary};
+
+/// Output kept per pane for replay when a terminal attaches again.
+const REPLAY_BYTES: usize = 1 << 20;
+/// How often live workspaces are saved (their panes' folders change as you `cd`).
+const SAVE_EVERY: Duration = Duration::from_secs(10);
+
+struct Ring(VecDeque<u8>);
+impl Ring {
+    fn push(&mut self, data: &[u8]) {
+        let data = &data[data.len().saturating_sub(REPLAY_BYTES)..];
+        let excess = (self.0.len() + data.len()).saturating_sub(REPLAY_BYTES);
+        self.0.drain(..excess);
+        self.0.extend(data);
+    }
+    fn contents(&self) -> Vec<u8> {
+        self.0.iter().copied().collect()
+    }
+}
+
+struct Pane {
+    ws: String,
+    master: Box<dyn MasterPty + Send>,
+    writer: Box<dyn Write + Send>,
+    killer: Box<dyn ChildKiller + Send + Sync>,
+    pid: Option<u32>,
+    ring: Ring,
+    clients: Vec<(u64, UnixStream)>,
+    size: (u16, u16),
+}
+
+struct State {
+    panes: HashMap<u32, Pane>,
+    workspaces: BTreeMap<String, Workspace>,
+    next_pane: u32,
+    next_client: u64,
+    dir: PathBuf,
+}
+
+type Shared = Arc<Mutex<State>>;
+
+fn lock(s: &Shared) -> MutexGuard<'_, State> {
+    s.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Run the daemon on `dir`'s socket until a `stop` request. Fails if one already runs there.
+pub fn serve(dir: &Path) -> io::Result<()> {
+    paths::prepare(dir)?;
+    let sock = paths::socket(dir);
+    if sock.exists() {
+        if UnixStream::connect(&sock).is_ok() {
+            return Err(io::Error::new(io::ErrorKind::AddrInUse, "neodexd is already running"));
+        }
+        std::fs::remove_file(&sock)?; // left by a daemon that crashed
+    }
+    let listener = UnixListener::bind(&sock)?;
+    std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600))?;
+
+    let shared: Shared = Arc::new(Mutex::new(State {
+        panes: HashMap::new(),
+        workspaces: BTreeMap::new(),
+        next_pane: 1,
+        next_client: 1,
+        dir: dir.to_path_buf(),
+    }));
+    let stop = Arc::new(AtomicBool::new(false));
+
+    {
+        let shared = shared.clone();
+        let stop = stop.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(SAVE_EVERY);
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
+            let st = lock(&shared);
+            for name in st.workspaces.keys() {
+                save(&st, name);
+            }
+        });
+    }
+
+    for conn in listener.incoming() {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let Ok(conn) = conn else { continue };
+        if !same_user(&conn) {
+            continue; // the socket is 0600 in a 0700 folder; this is belt and braces
+        }
+        let shared = shared.clone();
+        let stop = stop.clone();
+        let sock = sock.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = handle(conn, &shared, &stop, &sock) {
+                if e.kind() != io::ErrorKind::UnexpectedEof {
+                    eprintln!("neodexd: connection: {e}");
+                }
+            }
+        });
+    }
+
+    // Stopping: save, end every shell, remove the socket.
+    let mut st = lock(&shared);
+    let names: Vec<String> = st.workspaces.keys().cloned().collect();
+    for name in &names {
+        save(&st, name);
+    }
+    for (_, mut p) in st.panes.drain() {
+        let _ = p.killer.kill();
+    }
+    st.workspaces.clear();
+    let _ = std::fs::remove_file(&sock);
+    Ok(())
+}
+
+fn same_user(s: &UnixStream) -> bool {
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: a connected socket's fd and two out-params.
+    let r = unsafe { libc::getpeereid(s.as_raw_fd(), &mut uid, &mut gid) };
+    // SAFETY: no arguments.
+    r == 0 && uid == unsafe { libc::geteuid() }
+}
+
+fn handle(conn: UnixStream, shared: &Shared, stop: &AtomicBool, sock: &Path) -> io::Result<()> {
+    let mut w = conn.try_clone()?;
+    let mut r = BufReader::new(conn);
+    let mut line = String::new();
+    if r.read_line(&mut line)? == 0 {
+        return Ok(());
+    }
+    match serde_json::from_str::<Hello>(&line) {
+        Ok(Hello::Control) => control(r, w, shared, stop, sock),
+        Ok(Hello::Attach { pane, cols, rows }) => attach(r, w, shared, pane, cols, rows),
+        Err(e) => reply(&mut w, Err(format!("bad hello: {e}"))),
+    }
+}
+
+fn reply(w: &mut impl Write, r: Result<Value, String>) -> io::Result<()> {
+    let msg = match r {
+        Ok(v) => Reply { ok: true, data: (!v.is_null()).then_some(v), error: None },
+        Err(e) => Reply { ok: false, data: None, error: Some(e) },
+    };
+    let mut s = serde_json::to_string(&msg).expect("replies serialize");
+    s.push('\n');
+    w.write_all(s.as_bytes())?;
+    w.flush()
+}
+
+// ── Attaching ───────────────────────────────────────────────────────────────────────
+
+fn attach(mut r: BufReader<UnixStream>, mut w: UnixStream, shared: &Shared, pane: u32, cols: u16, rows: u16) -> io::Result<()> {
+    w.set_write_timeout(Some(Duration::from_secs(2)))?;
+    let cid = {
+        let mut st = lock(shared);
+        let cid = st.next_client;
+        st.next_client += 1;
+        let Some(p) = st.panes.get_mut(&pane) else {
+            return reply(&mut w, Err(format!("no pane {pane}")));
+        };
+        reply(&mut w, Ok(Value::Null))?;
+        // Replay under the lock, so no live output can come before it.
+        let replay = p.ring.contents();
+        if !replay.is_empty() {
+            proto::write_frame(&mut w, proto::OUTPUT, &replay)?;
+        }
+        p.clients.push((cid, w.try_clone()?));
+        // A full-screen program redraws on a size change: nudge it even if the size is the same.
+        let (cols, rows) = (cols.max(2), rows.max(2));
+        let _ = p.master.resize(size(cols, rows - 1));
+        let _ = p.master.resize(size(cols, rows));
+        p.size = (cols, rows);
+        cid
+    };
+    let result = loop {
+        let (kind, data) = match proto::read_frame(&mut r) {
+            Ok(f) => f,
+            Err(e) => break Err(e),
+        };
+        let mut st = lock(shared);
+        let Some(p) = st.panes.get_mut(&pane) else { break Ok(()) };
+        match kind {
+            proto::INPUT => {
+                let _ = p.writer.write_all(&data).and_then(|_| p.writer.flush());
+            }
+            proto::RESIZE => {
+                if let Some((c, rw)) = proto::parse_resize(&data) {
+                    if (c, rw) != p.size && c > 0 && rw > 0 {
+                        let _ = p.master.resize(size(c, rw));
+                        p.size = (c, rw);
+                    }
+                }
+            }
+            _ => {}
+        }
+    };
+    // Detached (terminal closed) or the pane ended: forget this client.
+    if let Some(p) = lock(shared).panes.get_mut(&pane) {
+        p.clients.retain(|(id, _)| *id != cid);
+    }
+    match result {
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(()),
+        other => other,
+    }
+}
+
+fn size(cols: u16, rows: u16) -> PtySize {
+    PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }
+}
+
+// ── Panes ───────────────────────────────────────────────────────────────────────────
+
+fn shell() -> String {
+    std::env::var("NEODEXD_SHELL")
+        .or_else(|_| std::env::var("SHELL"))
+        .unwrap_or_else(|_| "/bin/zsh".into())
+}
+
+fn spawn_pane(shared: &Shared, st: &mut State, ws: &str, cwd: Option<&str>, run: Option<&str>) -> Result<u32, String> {
+    let pair = native_pty_system().openpty(size(80, 24)).map_err(|e| e.to_string())?;
+    let id = st.next_pane;
+    let mut cmd = CommandBuilder::new(shell());
+    cmd.arg("-l");
+    let home = paths::home();
+    let dir = cwd.map(PathBuf::from).filter(|d| d.is_dir()).unwrap_or(home);
+    cmd.cwd(&dir);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    cmd.env("TERM_PROGRAM", "neodex");
+    cmd.env("NEODEX_PANE", id.to_string());
+    cmd.env("NEODEX_WORKSPACE", ws);
+    let mut child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+    drop(pair.slave);
+    let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+    let killer = child.clone_killer();
+    let pid = child.process_id();
+    st.next_pane += 1;
+    st.panes.insert(id, Pane {
+        ws: ws.to_string(),
+        master: pair.master,
+        writer,
+        killer,
+        pid,
+        ring: Ring(VecDeque::new()),
+        clients: Vec::new(),
+        size: (80, 24),
+    });
+
+    // Output: into the replay buffer and to every attached terminal. Then the exit.
+    let shared2 = shared.clone();
+    std::thread::Builder::new()
+        .name(format!("pane-{id}"))
+        .spawn(move || {
+            let mut reader = reader;
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let mut st = lock(&shared2);
+                        let Some(p) = st.panes.get_mut(&id) else { break };
+                        p.ring.push(&buf[..n]);
+                        p.clients.retain_mut(|(_, s)| proto::write_frame(s, proto::OUTPUT, &buf[..n]).is_ok());
+                    }
+                }
+            }
+            let code = child.wait().map(|s| s.exit_code() as i32).unwrap_or(-1);
+            pane_ended(&shared2, id, code);
+        })
+        .map_err(|e| e.to_string())?;
+
+    // A command to run: typed into the shell, which reads it once it's ready.
+    if let Some(run) = run.filter(|r| !r.trim().is_empty()) {
+        let line = format!("{run}\r");
+        if let Some(p) = st.panes.get_mut(&id) {
+            let _ = p.writer.write_all(line.as_bytes()).and_then(|_| p.writer.flush());
+        }
+    }
+    Ok(id)
+}
+
+/// A shell exited on its own: tell its terminals, take it out of its workspace. The last
+/// pane ending ends the workspace (its saved copy goes too: you closed it).
+fn pane_ended(shared: &Shared, id: u32, code: i32) {
+    let mut st = lock(shared);
+    let Some(mut p) = st.panes.remove(&id) else { return }; // killed on request: already handled
+    for (_, s) in &mut p.clients {
+        let _ = proto::write_frame(s, proto::EXIT, &code.to_be_bytes());
+        let _ = s.shutdown(std::net::Shutdown::Both);
+    }
+    let name = p.ws.clone();
+    let Some(ws) = st.workspaces.get_mut(&name) else { return };
+    if layout::remove_pane(ws, id) {
+        save(&st, &name);
+    } else {
+        st.workspaces.remove(&name);
+        let _ = std::fs::remove_file(paths::saved(&st.dir, &name));
+    }
+}
+
+fn end_pane(st: &mut State, id: u32) {
+    if let Some(mut p) = st.panes.remove(&id) {
+        let _ = p.killer.kill();
+        for (_, s) in &mut p.clients {
+            let _ = proto::write_frame(s, proto::EXIT, &(-1i32).to_be_bytes());
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+/// Spawn a shell for every pane slot in `ws` (layout or saved workspace). All or nothing.
+fn spawn_all(shared: &Shared, st: &mut State, name: &str, ws: &mut Workspace) -> Result<(), String> {
+    let mut made = Vec::new();
+    for tab in &mut ws.tabs {
+        for (id, cwd, run) in layout::slots_mut(tab) {
+            match spawn_pane(shared, st, name, cwd.as_deref(), run.as_deref()) {
+                Ok(p) => {
+                    *id = Some(p);
+                    made.push(p);
+                }
+                Err(e) => {
+                    for p in made {
+                        end_pane(st, p);
+                    }
+                    return Err(format!("couldn't start a shell: {e}"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// ── Saving ──────────────────────────────────────────────────────────────────────────
+
+/// Write a live workspace for resurrection: each pane's folder now, its command, no ids.
+fn save(st: &State, name: &str) {
+    let Some(ws) = st.workspaces.get(name) else { return };
+    let mut ws = ws.clone();
+    for tab in &mut ws.tabs {
+        for (id, cwd, _run) in layout::slots_mut(tab) {
+            if let Some(now) = id.and_then(|i| st.panes.get(&i)).and_then(|p| p.pid).and_then(|pid| procinfo::cwd(pid as i32)) {
+                *cwd = Some(now);
+            }
+            *id = None;
+        }
+    }
+    let path = paths::saved(&st.dir, name);
+    let tmp = path.with_extension("json.tmp");
+    let json = serde_json::to_vec_pretty(&ws).expect("workspaces serialize");
+    let written = std::fs::write(&tmp, json)
+        .and_then(|_| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)))
+        .and_then(|_| std::fs::rename(&tmp, &path));
+    if let Err(e) = written {
+        eprintln!("neodexd: saving {name}: {e}");
+    }
+}
+
+fn load_saved(dir: &Path, name: &str) -> Result<Workspace, String> {
+    let text = std::fs::read_to_string(paths::saved(dir, name)).map_err(|_| format!("no saved workspace \"{name}\""))?;
+    let ws: Workspace = serde_json::from_str(&text).map_err(|e| format!("saved workspace \"{name}\" is damaged: {e}"))?;
+    layout::validate(&ws)?;
+    Ok(ws)
+}
+
+fn saved_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(paths::saved_dir(dir))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_string))
+        .filter(|n| layout::check_name(n).is_ok())
+        .collect();
+    names.sort();
+    names
+}
+
+// ── Control requests ────────────────────────────────────────────────────────────────
+
+fn control(mut r: BufReader<UnixStream>, mut w: UnixStream, shared: &Shared, stop: &AtomicBool, sock: &Path) -> io::Result<()> {
+    reply(&mut w, Ok(Value::Null))?;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if r.read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        let result = match serde_json::from_str::<Request>(&line) {
+            Ok(Request::Stop) => {
+                stop.store(true, Ordering::SeqCst);
+                reply(&mut w, Ok(Value::Null))?;
+                let _ = UnixStream::connect(sock); // wake the accept loop
+                return Ok(());
+            }
+            Ok(req) => run(shared, req),
+            Err(e) => Err(format!("bad request: {e}")),
+        };
+        reply(&mut w, result)?;
+    }
+}
+
+fn run(shared: &Shared, req: Request) -> Result<Value, String> {
+    let mut st = lock(shared);
+    let st = &mut *st;
+    match req {
+        Request::List => {
+            let mut out: Vec<Summary> = st
+                .workspaces
+                .iter()
+                .map(|(name, ws)| {
+                    let ids = layout::pane_ids(ws);
+                    Summary {
+                        name: name.clone(),
+                        live: true,
+                        tabs: ws.tabs.len(),
+                        panes: ids.len(),
+                        attached: ids.iter().filter_map(|i| st.panes.get(i)).map(|p| p.clients.len()).sum(),
+                    }
+                })
+                .collect();
+            for name in saved_names(&st.dir) {
+                if !st.workspaces.contains_key(&name) {
+                    let ws = load_saved(&st.dir, &name).ok();
+                    let (tabs, panes) = ws.map(|mut w| (w.tabs.len(), w.tabs.iter_mut().map(|t| layout::slots_mut(t).len()).sum())).unwrap_or((0, 0));
+                    out.push(Summary { name, live: false, tabs, panes, attached: 0 });
+                }
+            }
+            Ok(json!(out))
+        }
+        Request::Create { name, layout: ws, cwd } => {
+            layout::check_name(&name)?;
+            if st.workspaces.contains_key(&name) {
+                return Err(format!("workspace \"{name}\" is already running"));
+            }
+            if paths::saved(&st.dir, &name).exists() {
+                return Err(format!("a saved workspace is called \"{name}\": resurrect or forget it first"));
+            }
+            let mut ws = match ws {
+                Some(ws) => {
+                    layout::validate(&ws)?;
+                    ws
+                }
+                None => Workspace {
+                    tabs: vec![layout::Tab { name: "tab 1".into(), root: layout::Node { cwd, ..Default::default() }, floating: vec![] }],
+                    active: 0,
+                },
+            };
+            spawn_all(shared, st, &name, &mut ws)?;
+            st.workspaces.insert(name.clone(), ws.clone());
+            save(st, &name);
+            Ok(json!(ws))
+        }
+        Request::Get { name } => st.workspaces.get(&name).map(|w| json!(w)).ok_or(format!("no workspace \"{name}\" running")),
+        Request::SetLayout { name, workspace } => {
+            if !st.workspaces.contains_key(&name) {
+                return Err(format!("no workspace \"{name}\" running"));
+            }
+            layout::validate(&workspace)?;
+            let ids = layout::pane_ids(&workspace);
+            let mut seen = std::collections::HashSet::new();
+            for id in &ids {
+                if !seen.insert(*id) {
+                    return Err(format!("pane {id} is in the layout twice"));
+                }
+                if st.panes.get(id).map(|p| p.ws.as_str()) != Some(name.as_str()) {
+                    return Err(format!("pane {id} isn't a live pane of \"{name}\""));
+                }
+            }
+            if ids.is_empty() {
+                return Err("a layout needs at least one live pane".into());
+            }
+            st.workspaces.insert(name.clone(), workspace);
+            save(st, &name);
+            Ok(Value::Null)
+        }
+        Request::Spawn { name, cwd, run } => {
+            if !st.workspaces.contains_key(&name) {
+                return Err(format!("no workspace \"{name}\" running"));
+            }
+            spawn_pane(shared, st, &name, cwd.as_deref(), run.as_deref()).map(|id| json!(id))
+        }
+        Request::KillPane { pane } => {
+            let name = st.panes.get(&pane).map(|p| p.ws.clone()).ok_or(format!("no pane {pane}"))?;
+            end_pane(st, pane);
+            if let Some(ws) = st.workspaces.get_mut(&name) {
+                if layout::remove_pane(ws, pane) {
+                    save(st, &name);
+                } else {
+                    st.workspaces.remove(&name);
+                    let _ = std::fs::remove_file(paths::saved(&st.dir, &name));
+                }
+            }
+            Ok(Value::Null)
+        }
+        Request::Kill { name } => {
+            let ws = st.workspaces.get(&name).cloned().ok_or(format!("no workspace \"{name}\" running"))?;
+            save(st, &name);
+            for id in layout::pane_ids(&ws) {
+                end_pane(st, id);
+            }
+            // Panes spawned but never put in the layout.
+            let strays: Vec<u32> = st.panes.iter().filter(|(_, p)| p.ws == name).map(|(id, _)| *id).collect();
+            for id in strays {
+                end_pane(st, id);
+            }
+            st.workspaces.remove(&name);
+            Ok(Value::Null)
+        }
+        Request::Resurrect { name } => {
+            if st.workspaces.contains_key(&name) {
+                return Err(format!("workspace \"{name}\" is already running"));
+            }
+            layout::check_name(&name)?;
+            let mut ws = load_saved(&st.dir, &name)?;
+            spawn_all(shared, st, &name, &mut ws)?;
+            st.workspaces.insert(name.clone(), ws.clone());
+            save(st, &name);
+            Ok(json!(ws))
+        }
+        Request::Forget { name } => {
+            layout::check_name(&name)?;
+            if st.workspaces.contains_key(&name) {
+                return Err(format!("workspace \"{name}\" is running: kill it first"));
+            }
+            std::fs::remove_file(paths::saved(&st.dir, &name)).map_err(|_| format!("no saved workspace \"{name}\""))?;
+            Ok(Value::Null)
+        }
+        Request::Rename { name, to } => {
+            layout::check_name(&name)?;
+            layout::check_name(&to)?;
+            if st.workspaces.contains_key(&to) || paths::saved(&st.dir, &to).exists() {
+                return Err(format!("\"{to}\" is taken"));
+            }
+            let live = st.workspaces.remove(&name);
+            let saved = paths::saved(&st.dir, &name);
+            if live.is_none() && !saved.exists() {
+                return Err(format!("no workspace \"{name}\""));
+            }
+            if saved.exists() {
+                std::fs::rename(&saved, paths::saved(&st.dir, &to)).map_err(|e| e.to_string())?;
+            }
+            if let Some(ws) = live {
+                for p in st.panes.values_mut().filter(|p| p.ws == name) {
+                    p.ws = to.clone();
+                }
+                st.workspaces.insert(to.clone(), ws);
+                save(st, &to);
+            }
+            Ok(Value::Null)
+        }
+        Request::PaneInfo { pane } => {
+            let p = st.panes.get(&pane).ok_or(format!("no pane {pane}"))?;
+            let cwd = p.pid.and_then(|pid| procinfo::cwd(pid as i32));
+            let program = p
+                .master
+                .process_group_leader()
+                .filter(|&g| Some(g as u32) != p.pid)
+                .and_then(procinfo::name);
+            Ok(json!(PaneInfo { cwd, program }))
+        }
+        Request::Stop => unreachable!("handled by the connection"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_keeps_the_last_megabyte() {
+        let mut r = Ring(VecDeque::new());
+        r.push(b"abc");
+        r.push(&vec![b'x'; REPLAY_BYTES]);
+        r.push(b"end");
+        let c = r.contents();
+        assert_eq!(c.len(), REPLAY_BYTES);
+        assert!(c.ends_with(b"xend"));
+    }
+}
