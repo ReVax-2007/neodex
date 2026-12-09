@@ -1,0 +1,169 @@
+// ⇧⌘P: every action by name, plus jumping to a tab, a theme, a saved command or a folder.
+// A port of CommandPalette.svelte.
+
+import AppKit
+import SwiftUI
+
+struct PaletteItem {
+    let label: String
+    var hint: String?
+    let run: () -> Void
+}
+
+enum PaletteSearch {
+    /// Subsequence match; earlier and tighter matches rank higher. 0: no match.
+    static func score(_ label: String, _ q: String) -> Int {
+        guard !q.isEmpty else { return 1 }
+        let l = Array(label.lowercased()), query = q.lowercased()
+        var at = -1, gaps = 0
+        for c in query {
+            guard let i = l[(at + 1)...].firstIndex(of: c) else { return 0 }
+            gaps += i - at - 1
+            at = i
+        }
+        return 1000 - gaps + (label.lowercased().hasPrefix(query) ? 500 : 0)
+    }
+
+    static func top(_ items: [PaletteItem], _ q: String, limit: Int = 12) -> [PaletteItem] {
+        items.map { ($0, score($0.label, q)) }
+            .filter { $0.1 > 0 }
+            .enumerated()
+            .sorted { $0.element.1 != $1.element.1 ? $0.element.1 > $1.element.1 : $0.offset < $1.offset }
+            .prefix(limit)
+            .map(\.element.0)
+    }
+}
+
+struct CommandPalette: View {
+    @EnvironmentObject var ui: UIModel
+    let items: [PaletteItem]
+    @State private var query = ""
+    @State private var index = 0
+
+    private var shown: [PaletteItem] { PaletteSearch.top(items, query.trimmingCharacters(in: .whitespaces)) }
+
+    var body: some View {
+        let p = ui.palette
+        let list = shown
+        ZStack(alignment: .top) {
+            Color.black.opacity(0.35)
+                .contentShape(Rectangle())
+                .onTapGesture { ui.closePalette() }
+            VStack(spacing: 0) {
+                PaletteField(text: $query, placeholder: "Type a command, tab, theme or folder",
+                             textColor: NSColor(p.text), placeholderColor: NSColor(p.muted)) { key in
+                    switch key {
+                    case .down: index = list.isEmpty ? 0 : (index + 1) % list.count
+                    case .up: index = list.isEmpty ? 0 : (index - 1 + list.count) % list.count
+                    case .enter: choose(list.indices.contains(index) ? list[index] : nil)
+                    case .escape: ui.closePalette()
+                    }
+                }
+                .frame(height: 22)
+                .padding(.horizontal, 12).padding(.vertical, 10)
+                .overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) }
+                VStack(spacing: 0) {
+                    ForEach(Array(list.enumerated()), id: \.offset) { i, it in
+                        Button { choose(it) } label: {
+                            HStack(spacing: 12) {
+                                Text(it.label).lineLimit(1).truncationMode(.tail)
+                                Spacer(minLength: 0)
+                                if let h = it.hint { Text(h).font(Type.mono(Type.meta)).foregroundColor(p.muted).lineLimit(1) }
+                            }
+                            .font(Type.ui(Type.body))
+                            .foregroundColor(i == index ? p.accent : p.text)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(i == index ? p.accentFaint : .clear)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { if $0 { index = i } }
+                        .accessibilityAddTraits(i == index ? .isSelected : [])
+                    }
+                    if list.isEmpty {
+                        Text("No matching command.").font(Type.ui(Type.body)).foregroundColor(p.muted)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 8)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            .frame(width: 560)
+            .background(p.bg)
+            .overlay(Rectangle().stroke(p.lineHi, lineWidth: 1))
+            .shadow(color: .black.opacity(0.55), radius: 24, y: 18)
+            .padding(.top, 120)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Command palette")
+        }
+        .onChange(of: query) { _ in index = 0 }
+    }
+
+    private func choose(_ it: PaletteItem?) {
+        guard let it else { return }
+        ui.closePalette()
+        it.run()
+    }
+}
+
+enum PaletteKey { case up, down, enter, escape }
+
+/// The palette's text field: AppKit, so arrow keys, Return and Escape reach it on macOS 13.
+private struct PaletteField: NSViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let textColor: NSColor
+    let placeholderColor: NSColor
+    let onKey: (PaletteKey) -> Void
+
+    /// Takes the keyboard as soon as it's in the window.
+    final class Field: NSTextField {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.makeFirstResponder(self)
+        }
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let f = Field()
+        f.isBordered = false
+        f.drawsBackground = false
+        f.focusRingType = .none
+        f.font = .systemFont(ofSize: Type.value)
+        f.delegate = context.coordinator
+        f.setAccessibilityLabel("Command")
+        return f
+    }
+
+    func updateNSView(_ f: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if f.stringValue != text { f.stringValue = text }
+        f.textColor = textColor
+        f.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
+            .foregroundColor: placeholderColor, .font: NSFont.systemFont(ofSize: Type.value),
+        ])
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: PaletteField
+        init(_ p: PaletteField) { parent = p }
+
+        func controlTextDidChange(_ n: Notification) {
+            if let f = n.object as? NSTextField { parent.text = f.stringValue }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+            let key: PaletteKey? = switch sel {
+            case #selector(NSResponder.moveUp(_:)): .up
+            case #selector(NSResponder.moveDown(_:)): .down
+            case #selector(NSResponder.insertNewline(_:)): .enter
+            case #selector(NSResponder.cancelOperation(_:)): .escape
+            default: nil
+            }
+            guard let key else { return false }
+            parent.onKey(key)
+            return true
+        }
+    }
+}

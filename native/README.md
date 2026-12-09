@@ -69,12 +69,13 @@ cd ../.. && ./build.sh          # builds neodexd and corelib, then native/build/
 
 Run `native/build/NeoDEX.app`. It shows the workspace `main` (or `$NEODEX_WORKSPACE`), starting `neodexd` if needed.
 
-The window is laid out like neoDEX: header with the theme menu, the System panel (clock, CPU, memory, battery, top processes) on the left, tabs and terminals in the middle, and on the right Network, Commands (click runs one in the focused pane, ⌥-click only types it), Tasks (Get It Done's list), Claude usage and This Mac. The theme comes from `theme` in `~/.config/neodex/config.toml` if set, else the last one picked in the menu; `font-family`, `font-size`, `background-opacity` and `hide-panels` there apply too. The terminals get the theme's colours through Ghostty's engine settings. Anything else for the engine goes in `~/Library/Application Support/neoDEX/engine.conf`, in Ghostty's config format, and wins over neoDEX's.
+The window is laid out like neoDEX: header with the theme menu, the System panel (clock, CPU, memory, battery, top processes) on the left, tabs and terminals in the middle, below them the Files panel (click a folder to `cd` there, drag a file onto a pane to type its path, pin folders, open a folder in an app), and on the right Network, Commands (click runs one in the focused pane, ⌥-click only types it), Tasks (Get It Done's list), Claude usage and This Mac. The theme comes from `theme` in `~/.config/neodex/config.toml` if set, else the last one picked in the menu; `font-family`, `font-size`, `background-opacity` and `hide-panels` there apply too. The terminals get the theme's colours through Ghostty's engine settings. Anything else for the engine goes in `~/Library/Application Support/neoDEX/engine.conf`, in Ghostty's config format, and wins over neoDEX's.
 
 In the app:
 
 - ⌘T new tab, ⌘D split right, ⇧⌘D split down, ⌥⌘F new floating pane, ⇧⌘F show or hide floating panes, ⌘[ and ⌘] move between panes. These are Ghostty's keybindings (and its copy, paste, font size and the rest), handled by neoDEX.
-- ⌘1–⌘9 pick a tab, ⌘B hides or shows the panels.
+- ⇧⌘P opens the command palette: actions, tabs, themes, saved commands and folders by name.
+- ⌘1–⌘9 pick a tab, ⌘B hides or shows the panels, ⌃⌘F toggles full screen.
 - ⌘W closes a pane and ends its shell, asking first if a program is running in it. A tab's × does the same for the whole tab.
 - ⌘Q quits and leaves every shell running. Opening neoDEX again shows the same tabs, splits and floating panes, each with its output so far.
 
@@ -84,7 +85,7 @@ In the app:
 2. **libghostty build** (done): Ghostty 1.4.0 built as `GhosttyKit.xcframework`.
 3. **App shell** (done): AppKit windows, each pane a libghostty surface running `neodexd attach-pane`.
 4. **Tabs, splits, floating panes** (done) from `neodexd` workspaces, changed with Ghostty's keybindings. Still to come: a session manager window (switch, rename, resurrect, forget), and saving divider drags.
-5. **Panels** in SwiftUI over the shared Rust core. Done: theme, layout, System panel, the right column. Still to come: Files at the bottom, command palette, approvals popup, the TASKS tab.
+5. **Panels** in SwiftUI over the shared Rust core. Done: theme, layout, System panel, the right column, Files, command palette. Still to come: approvals popup, the in-app file viewer (files open in their default app for now), the TASKS tab.
 6. **Parity** with the Tauri app (keybindings, profiles, Finder service, notifications), then switch.
 
 ## Limits now

@@ -4,7 +4,7 @@
 use std::ffi::{c_char, CStr, CString};
 
 use neodex_core::stats::{self, Sampler};
-use neodex_core::{about, claude, commands, net, tasks};
+use neodex_core::{about, claude, commands, fs, net, tasks};
 use serde::Serialize;
 
 fn out(json: String) -> *mut c_char {
@@ -149,6 +149,26 @@ pub extern "C" fn neodex_shell_commands() -> *mut c_char {
 #[no_mangle]
 pub extern "C" fn neodex_about(version: *const c_char) -> *mut c_char {
     json(&about::read(&arg(version)))
+}
+
+// ── Folders ── (`{"ok": …}` or `{"error": …}` where it can fail)
+
+/// A folder's entries (folders first), its parent and its disk's use.
+#[no_mangle]
+pub extern "C" fn neodex_list_dir(path: *const c_char) -> *mut c_char {
+    result(fs::list_dir(arg(path)))
+}
+
+/// Installed apps that can open a folder (Finder, editors, Git clients, terminals).
+#[no_mangle]
+pub extern "C" fn neodex_folder_apps() -> *mut c_char {
+    json(&fs::folder_apps())
+}
+
+/// Open `dir` in an app from `neodex_folder_apps`.
+#[no_mangle]
+pub extern "C" fn neodex_open_in_app(app: *const c_char, dir: *const c_char) -> *mut c_char {
+    result(fs::open_in_app(arg(app), arg(dir)))
 }
 
 // ── Get It Done tasks ── (each returns `{"ok": …}` or `{"error": …}`)

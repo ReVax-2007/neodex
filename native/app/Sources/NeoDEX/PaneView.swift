@@ -43,6 +43,7 @@ final class PaneView: NSView {
             cfg.command = cmd
             return ghostty_surface_new(Engine.shared.app, &cfg)
         }
+        registerForDraggedTypes([.fileURL])
         if let surface {
             Self.bySurface[surface] = Unmanaged.passUnretained(self)
         } else {
@@ -64,6 +65,27 @@ final class PaneView: NSView {
 
     private static func quote(_ s: String) -> String {
         "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    // MARK: Dropped files
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) ? .copy : []
+    }
+
+    /// Type the paths at the cursor, quoted where the shell needs it (like Terminal.app).
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let surface,
+              let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+              !urls.isEmpty else { return false }
+        let text = urls.map { Self.shellArg($0.path) }.joined(separator: " ") + " "
+        text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
+        window?.makeFirstResponder(self)
+        return true
+    }
+
+    private static func shellArg(_ s: String) -> String {
+        s.range(of: #"^[\w@%+=:,./-]+$"#, options: .regularExpression) != nil ? s : quote(s)
     }
 
     // MARK: Size and focus

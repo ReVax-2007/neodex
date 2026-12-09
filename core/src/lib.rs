@@ -4,6 +4,7 @@
 pub mod about;
 pub mod claude;
 pub mod commands;
+pub mod fs;
 pub mod http;
 pub mod net;
 pub mod power;

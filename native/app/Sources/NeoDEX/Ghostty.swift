@@ -92,6 +92,10 @@ final class Engine {
             guard let pane, let p = action.action.set_title.title else { return false }
             let title = String(cString: p)
             DispatchQueue.main.async { pane.title = title; delegate.titleChanged(pane) }
+        case GHOSTTY_ACTION_TOGGLE_COMMAND_PALETTE:
+            DispatchQueue.main.async { delegate.togglePalette() }
+        case GHOSTTY_ACTION_TOGGLE_FULLSCREEN:
+            DispatchQueue.main.async { delegate.toggleFullScreen() }
         case GHOSTTY_ACTION_RING_BELL:
             DispatchQueue.main.async { NSSound.beep() }
         case GHOSTTY_ACTION_QUIT:

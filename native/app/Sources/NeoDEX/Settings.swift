@@ -18,6 +18,10 @@ final class UIModel: ObservableObject {
     @Published var tabs: [TabInfo] = []
     @Published var activeTab = 0
     @Published var cwd = ""
+    /// The focused pane's folder, in full.
+    @Published var cwdPath = ""
+    /// Goes up when a pane's title changes, which shells do after each command.
+    @Published var commandTick = 0
     /// A problem with config.toml, shown in the header.
     @Published var notice = ""
 
@@ -32,6 +36,20 @@ final class UIModel: ObservableObject {
     var themeChanged: (Theme) -> Void = { _ in }
     /// Run a command line in the focused pane (`insert`: only type it). nil, or why not.
     var runCommand: (_ line: String, _ insert: Bool) -> String? = { _, _ in "No terminal" }
+
+    /// `cd` the focused pane, as if typed. nil, or why not.
+    func changeDir(_ path: String) -> String? {
+        runCommand("cd -- \(shellQuote(path))", false).map { _ in "The terminal is busy. Quit the running program first, or open a new tab here." }
+    }
+
+    /// The command palette's items while it's open (built by the app), else nil.
+    @Published var paletteItems: [PaletteItem]?
+    /// Set by the app: build the items and open, or close and give the terminal the keys.
+    var openPalette: () -> Void = {}
+    var closePalette: () -> Void = {}
+
+    /// Set by the app: a new tab with its shell in `dir`.
+    var newTabIn: (String) -> Void = { _ in }
 
     func shows(_ panel: String) -> Bool { !config.hidePanels.contains(panel) }
 

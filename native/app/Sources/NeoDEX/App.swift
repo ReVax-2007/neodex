@@ -10,6 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     /// The workspace this app shows ($NEODEX_WORKSPACE, else "main").
     let name = ProcessInfo.processInfo.environment["NEODEX_WORKSPACE"] ?? "main"
     let ui = UIModel()
+    let places = Places()
+    private var side: SideModels!
     private(set) var stats: StatsModel!
     private var daemon: Daemon!
     private var ws: Workspace?
@@ -25,9 +27,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             return
         }
         stats = StatsModel()
-        main = MainWindow(ui: ui, stats: stats, side: SideModels(ui))
+        side = SideModels(ui)
+        main = MainWindow(ui: ui, stats: stats, side: side, places: places)
         ui.selectTab = { [weak self] i in self?.selectTab(i) }
         ui.newTab = { [weak self] in self?.newTab(from: nil) }
+        ui.newTabIn = { [weak self] dir in self?.newTab(in: dir) }
+        ui.openPalette = { [weak self] in self?.openPalette() }
+        ui.closePalette = { [weak self] in self?.closePalette() }
         ui.closeTab = { [weak self] i in self?.closeTab(at: i) }
         ui.themeChanged = { [weak self] t in self?.themeChanged(t) }
         ui.runCommand = { [weak self] line, insert in
@@ -153,10 +159,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
 
     private weak var lastFocused: PaneView?
 
-    /// The focused pane decides the header's folder and its tab's title.
+    /// The focused pane decides the header's folder and its tab's title. Typing in a panel's
+    /// field or the palette leaves the last pane in charge.
     private func focusMaybeChanged() {
-        let f = main.window.firstResponder as? PaneView
-        guard f !== lastFocused else { return }
+        guard let f = main.window.firstResponder as? PaneView, f !== lastFocused else { return }
         lastFocused = f
         updateTitles()
         updateCwd()
@@ -166,6 +172,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         guard let f = lastFocused, let cwd = daemon.paneCwd(f.id) else { return }
         let home = NSHomeDirectory()
         ui.cwd = cwd.hasPrefix(home) ? "~" + cwd.dropFirst(home.count) : cwd
+        if cwd != ui.cwdPath {
+            ui.cwdPath = cwd
+            places.visit(cwd)
+        }
     }
 
     private func focus(_ id: UInt32) {
@@ -188,8 +198,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     private var focusedPane: PaneView? { main.window.firstResponder as? PaneView }
 
     private func spawn(near pane: PaneView?) -> UInt32? {
-        let cwd = pane.flatMap { daemon.paneCwd($0.id) }
-        return try? daemon.spawn(name, cwd: cwd)
+        spawn(in: pane.flatMap { daemon.paneCwd($0.id) })
+    }
+
+    private func spawn(in cwd: String?) -> UInt32? {
+        try? daemon.spawn(name, cwd: cwd)
     }
 
     // MARK: Actions
@@ -211,7 +224,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     }
 
     func newTab(from pane: PaneView?) {
-        guard let id = spawn(near: pane ?? focusedPane) else { return }
+        newTab(id: spawn(near: pane ?? focusedPane))
+    }
+
+    func newTab(in dir: String) {
+        newTab(id: spawn(in: dir))
+    }
+
+    private func newTab(id: UInt32?) {
+        guard let id else { return }
         change { w in
             w.tabs.append(Tab(name: "", root: Node(pane: id)))
             w.active = w.tabs.count - 1
@@ -285,6 +306,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
                 try daemon.input(pane.id, "\u{05}\u{15}\(line)\r")
             }
         } catch {
+            // A daemon started by an older build doesn't know "input" yet.
+            if "\(error)".contains("unknown variant") {
+                return "neodexd is older than this app. Quit neoDEX and run neodexd stop; your workspace comes back on the next launch"
+            }
             return "\(error)"
         }
         main.window.makeFirstResponder(pane)
@@ -292,6 +317,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     }
 
     func titleChanged(_ pane: PaneView) {
+        ui.commandTick += 1
         updateTitles()
         if pane === lastFocused { updateCwd() }
     }
@@ -311,6 +337,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         }
         for id in ids { try? daemon.killPane(id) }
         refresh()
+    }
+
+    // MARK: Command palette
+
+    @objc func togglePalette() {
+        if ui.paletteItems == nil { openPalette() } else { closePalette() }
+    }
+
+    @objc func toggleFullScreen() { main.window.toggleFullScreen(nil) }
+
+    private func openPalette() {
+        side.commands?.load(ifNeeded: true)
+        ui.paletteItems = paletteItems()
+    }
+
+    private func closePalette() {
+        ui.paletteItems = nil
+        if let p = lastFocused ?? tabs[ui.activeTab].panes.first { main.window.makeFirstResponder(p) }
+    }
+
+    private func paletteItems() -> [PaletteItem] {
+        let pane = lastFocused
+        let cwd = ui.cwdPath
+        let report: (String?) -> Void = { [weak self] err in if let err { self?.ui.notice = err } }
+        var list: [PaletteItem] = [
+            PaletteItem(label: "New tab", hint: "⌘T") { [weak self] in self?.newTab(from: pane) },
+            PaletteItem(label: "Split right", hint: "⌘D") { [weak self] in if let pane { self?.split(pane, direction: "right", before: false) } },
+            PaletteItem(label: "Split down", hint: "⇧⌘D") { [weak self] in if let pane { self?.split(pane, direction: "down", before: false) } },
+            PaletteItem(label: "Close pane", hint: "⌘W") { [weak self] in if let pane { self?.confirmAndKill([pane.id], what: "this pane") } },
+            PaletteItem(label: "Next pane", hint: "⌘]") { [weak self] in if let pane { self?.focusNeighbour(of: pane, next: true) } },
+            PaletteItem(label: "Previous pane", hint: "⌘[") { [weak self] in if let pane { self?.focusNeighbour(of: pane, next: false) } },
+            PaletteItem(label: "New floating pane", hint: "⌥⌘F") { [weak self] in self?.newFloatingPane(nil) },
+            PaletteItem(label: "Show or hide floating panes", hint: "⇧⌘F") { [weak self] in self?.toggleFloatingPanes(nil) },
+            PaletteItem(label: ui.terminalOnly ? "Show panels" : "Terminal only (hide panels)", hint: "⌘B") { [weak self] in self?.ui.terminalOnly.toggle() },
+            PaletteItem(label: "Toggle fullscreen", hint: "⌃⌘F") { [weak self] in self?.toggleFullScreen() },
+        ]
+        list += ui.tabs.enumerated().map { i, t in
+            PaletteItem(label: "Go to tab \(i + 1): \(t.title)", hint: i < 9 ? "⌘\(i + 1)" : nil) { [weak self] in self?.selectTab(i) }
+        }
+        list += Theme.all.map { t in
+            PaletteItem(label: "Theme: \(t.name)", hint: ui.theme.id == t.id ? "current" : nil) { [weak self] in self?.ui.setTheme(t) }
+        }
+        if let c = side.commands {
+            let run: (String) -> Void = { [weak self] cmd in report(self?.ui.runCommand(cmd, false)) }
+            list += c.saved.map { cmd in PaletteItem(label: "Run: \(cmd)", hint: "saved") { run(cmd) } }
+            list += (c.shell?.aliases ?? []).map { a in
+                PaletteItem(label: "Run: \(a.name)", hint: a.value.count > 40 ? String(a.value.prefix(39)) + "…" : a.value) { run(a.name) }
+            }
+            list += (c.shell?.frequent ?? []).filter { !c.saved.contains($0.command) }.map { f in
+                PaletteItem(label: "Run: \(f.command)", hint: "used \(f.count)×") { run(f.command) }
+            }
+        }
+        if !cwd.isEmpty {
+            list += places.appsByUse.map { app in
+                PaletteItem(label: "Open \(prettyPath(cwd)) in \(app.name)") { [weak self] in report(self?.places.open(cwd, in: app)) }
+            }
+        }
+        var seen = Set<String>()
+        for d in places.pinned + places.frequent(12) where seen.insert(d).inserted {
+            list.append(PaletteItem(label: "cd \(prettyPath(d))", hint: places.isPinned(d) ? "pinned" : "in this pane") { [weak self] in
+                report(self?.ui.changeDir(d))
+            })
+            list.append(PaletteItem(label: "New tab in \(prettyPath(d))") { [weak self] in self?.newTab(in: d) })
+        }
+        return list
     }
 
     // MARK: PaneDelegate
@@ -357,7 +448,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             .separator(),
             item("Close Pane", #selector(closePaneAction(_:)), "w"),
         ])
-        menu("View", [item("Terminal Only", #selector(toggleTerminalOnly(_:)), "b")]
+        menu("View", [
+            item("Command Palette…", #selector(togglePalette), "p", [.command, .shift]),
+            item("Terminal Only", #selector(toggleTerminalOnly(_:)), "b"),
+            item("Enter Full Screen", #selector(toggleFullScreen), "f", [.command, .control]),
+            .separator(),
+        ]
             + (1...9).map { item("Tab \($0)", #selector(selectTabByNumber(_:)), "\($0)", tag: $0 - 1) })
         menu("Window", [
             item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),

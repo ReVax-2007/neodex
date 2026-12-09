@@ -305,8 +305,8 @@ final class CommandsModel: ObservableObject {
     init() { load() }
 
     /// Asks your shell (it loads your rc files, about a second); again on refresh.
-    func load() {
-        guard !loading else { return }
+    func load(ifNeeded: Bool = false) {
+        guard !loading, !(ifNeeded && shell != nil) else { return }
         loading = true
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let s: ShellCommands? = Core.decode(neodex_shell_commands())

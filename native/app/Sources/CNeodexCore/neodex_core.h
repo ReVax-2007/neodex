@@ -25,6 +25,11 @@ char *neodex_claude_poll(NeodexClaudePoller *p);
 char *neodex_shell_commands(void);
 char *neodex_about(const char *version);
 
+// Folders: list_dir and open_in_app answer {"ok": ...} or {"error": "..."}.
+char *neodex_list_dir(const char *path);
+char *neodex_folder_apps(void);
+char *neodex_open_in_app(const char *app, const char *dir);
+
 // Get It Done tasks: {"ok": ...} or {"error": "..."}.
 char *neodex_tasks_list(void);
 char *neodex_task_add(const char *title, const char *body, const char *priority, const char *due);
