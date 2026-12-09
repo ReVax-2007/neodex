@@ -1,0 +1,224 @@
+// The window, laid out like neoDEX: header, System column at the left, the terminal (with
+// its tab strip) in the middle. SwiftUI around AppKit terminal panes.
+
+import AppKit
+import SwiftUI
+
+/// Holds the active tab's view; the terminal area in SwiftUI shows this.
+final class TerminalContainer: NSView {
+    var content: NSView? {
+        didSet {
+            guard content !== oldValue else { return }
+            oldValue?.removeFromSuperview()
+            if let content {
+                content.frame = bounds
+                content.autoresizingMask = [.width, .height]
+                addSubview(content)
+            }
+        }
+    }
+}
+
+struct TerminalHost: NSViewRepresentable {
+    let container: TerminalContainer
+    func makeNSView(context: Context) -> TerminalContainer { container }
+    func updateNSView(_ nsView: TerminalContainer, context: Context) {}
+}
+
+struct RootView: View {
+    @EnvironmentObject var ui: UIModel
+    let terminal: TerminalContainer
+
+    var body: some View {
+        let p = ui.palette
+        VStack(spacing: 0) {
+            Header()
+            HStack(alignment: .top, spacing: 10) {
+                if !ui.terminalOnly {
+                    SystemColumn().frame(width: 330)
+                }
+                VStack(spacing: 0) {
+                    TabStrip()
+                    TerminalHost(container: terminal)
+                }
+                .background(p.bg)
+                .overlay(Rectangle().stroke(p.line, lineWidth: 1))
+            }
+            .padding(ui.terminalOnly ? 0 : 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(DotGrid())
+        .background(p.bg)
+        .ignoresSafeArea()
+        .preferredColorScheme(p.isLight ? .light : .dark)
+    }
+}
+
+/// The faint dot grid behind everything.
+struct DotGrid: View {
+    @EnvironmentObject var ui: UIModel
+    var body: some View {
+        let c = ui.palette.line.opacity(0.5)
+        Canvas { ctx, size in
+            var x: CGFloat = 11
+            while x < size.width {
+                var y: CGFloat = 11
+                while y < size.height {
+                    ctx.fill(Path(ellipseIn: CGRect(x: x - 0.5, y: y - 0.5, width: 1, height: 1)), with: .color(c))
+                    y += 22
+                }
+                x += 22
+            }
+        }
+    }
+}
+
+struct Header: View {
+    @EnvironmentObject var ui: UIModel
+
+    var body: some View {
+        let p = ui.palette
+        HStack(spacing: 16) {
+            HStack(spacing: 1) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable().frame(width: 20, height: 20).clipShape(RoundedRectangle(cornerRadius: 5))
+                    .padding(.trailing, 7)
+                Text("neo").font(Type.ui(13, .light)).tracking(1).foregroundColor(p.accentDim)
+                Text("DEX").font(Type.ui(13, .bold)).tracking(2).foregroundColor(p.accent)
+            }
+            Text(ui.cwd).font(Type.mono(Type.meta)).foregroundColor(p.muted).lineLimit(1).truncationMode(.head)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if !ui.notice.isEmpty {
+                HStack(spacing: 6) {
+                    Text(ui.notice).lineLimit(1)
+                    Button("×") { ui.notice = "" }.buttonStyle(.plain).accessibilityLabel("Dismiss")
+                }
+                .font(Type.ui(Type.meta)).foregroundColor(p.warn)
+                .padding(.horizontal, 8).padding(.vertical, 2)
+                .overlay(Rectangle().stroke(p.warn, lineWidth: 1))
+            }
+            Button { ui.terminalOnly.toggle() } label: {
+                Text(ui.terminalOnly ? "SHOW PANELS" : "TERMINAL ONLY")
+                    .font(Type.ui(Type.label)).tracking(1.4)
+                    .foregroundColor(ui.terminalOnly ? p.accent : p.muted)
+                    .padding(.horizontal, 8).padding(.vertical, 2)
+                    .overlay(Rectangle().stroke(ui.terminalOnly ? p.accent : p.lineHi, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .help("\(ui.terminalOnly ? "Show" : "Hide") the panels (⌘B)")
+            HStack(spacing: 6) {
+                Text("THEME").font(Type.ui(Type.label)).tracking(1.4).foregroundColor(p.muted)
+                Menu {
+                    ForEach([("neodex", "neoDEX"), ("dark", "Dark"), ("light", "Light")], id: \.0) { group, label in
+                        Section(label) {
+                            ForEach(Theme.all.filter { $0.group == group }) { t in
+                                Button(t.name) { ui.setTheme(t) }
+                            }
+                        }
+                    }
+                } label: {
+                    Text(ui.theme.name).font(Type.ui(Type.meta))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .padding(.horizontal, 4).padding(.vertical, 1)
+                .overlay(Rectangle().stroke(p.lineHi, lineWidth: 1))
+            }
+        }
+        .padding(.leading, 84) // the window's traffic lights
+        .padding(.trailing, 12)
+        .frame(height: 30)
+        .overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) }
+    }
+}
+
+struct TabStrip: View {
+    @EnvironmentObject var ui: UIModel
+
+    var body: some View {
+        let p = ui.palette
+        HStack(spacing: 0) {
+            ForEach(Array(ui.tabs.enumerated()), id: \.element.id) { i, tab in
+                TabButton(index: i, tab: tab, active: i == ui.activeTab, closable: ui.tabs.count > 1)
+            }
+            Button { ui.newTab() } label: {
+                Text("+").font(Type.ui(Type.value)).foregroundColor(p.muted)
+                    .padding(.horizontal, 12).padding(.vertical, 2)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("New tab (⌘T)")
+            .accessibilityLabel("New tab")
+            Spacer(minLength: 0)
+        }
+        .frame(height: 28)
+        .overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) }
+    }
+}
+
+struct TabButton: View {
+    @EnvironmentObject var ui: UIModel
+    let index: Int
+    let tab: TabInfo
+    let active: Bool
+    let closable: Bool
+    @State private var hover = false
+
+    var body: some View {
+        let p = ui.palette
+        HStack(spacing: 8) {
+            Text(tab.title).lineLimit(1).truncationMode(.tail)
+            if closable {
+                Button { ui.closeTab(index) } label: {
+                    Image(systemName: "xmark").font(.system(size: 8, weight: .semibold))
+                }
+                .buttonStyle(.plain)
+                .opacity(hover ? 1 : 0.55)
+                .help("Close tab")
+                .accessibilityLabel("Close tab \(tab.title)")
+            }
+        }
+        .font(Type.ui(Type.meta))
+        .foregroundColor(active ? p.accent : hover ? p.text : p.muted)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: 220, maxHeight: .infinity)
+        .background(active ? p.accentFaint : .clear)
+        .overlay(alignment: .bottom) { if active { Rectangle().fill(p.accent).frame(height: 2) } }
+        .overlay(alignment: .trailing) { Rectangle().fill(p.line).frame(width: 1) }
+        .contentShape(Rectangle())
+        .onTapGesture { ui.selectTab(index) }
+        .onHover { hover = $0 }
+        .help(index < 9 ? "\(tab.title) · ⌘\(index + 1)" : tab.title)
+    }
+}
+
+@MainActor
+final class MainWindow: NSObject, NSWindowDelegate {
+    let window: NSWindow
+    let terminal = TerminalContainer()
+
+    init(ui: UIModel, stats: StatsModel) {
+        window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: false)
+        super.init()
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        window.minSize = NSSize(width: 720, height: 420)
+        window.contentView = NSHostingView(rootView: RootView(terminal: terminal).environmentObject(ui).environmentObject(stats))
+        window.delegate = self
+        applyTheme(ui.theme, opacity: ui.config.backgroundOpacity ?? 1)
+        window.center()
+        window.setFrameAutosaveName("neodex-main")
+    }
+
+    func applyTheme(_ t: Theme, opacity: Double) {
+        let bg = RGB(t.bg)
+        window.backgroundColor = NSColor(srgbRed: bg.r / 255, green: bg.g / 255, blue: bg.b / 255, alpha: opacity)
+        window.isOpaque = opacity >= 1
+        window.appearance = NSAppearance(named: RGB(t.bg).luminance > 0.5 ? .aqua : .darkAqua)
+    }
+}

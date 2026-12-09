@@ -10,7 +10,6 @@ mod keys;
 mod macos;
 mod net;
 mod open;
-mod power;
 mod pty;
 mod stats;
 mod tasks;

@@ -8,17 +8,12 @@ final class Engine {
 
     let app: ghostty_app_t
     weak var delegate: AppDelegate?
+    private var config: ghostty_config_t?
 
-    /// Start the engine. Its settings: Ghostty's defaults, then neoDEX's own engine
-    /// settings file if there is one (same format as Ghostty's config).
-    static func start(delegate: AppDelegate) -> Bool {
+    /// Start the engine with neoDEX's settings (font, theme colours).
+    static func start(delegate: AppDelegate, config: String) -> Bool {
         guard ghostty_init(UInt(CommandLine.argc), CommandLine.unsafeArgv) == 0,
-              let cfg = ghostty_config_new() else { return false }
-        let file = NSHomeDirectory() + "/Library/Application Support/neoDEX/engine.conf"
-        if FileManager.default.fileExists(atPath: file) {
-            ghostty_config_load_file(cfg, file)
-        }
-        ghostty_config_finalize(cfg)
+              let cfg = makeConfig(config) else { return false }
 
         var rt = ghostty_runtime_config_s(
             userdata: nil,
@@ -35,8 +30,34 @@ final class Engine {
         )
         guard let app = ghostty_app_new(&rt, cfg) else { return false }
         shared = Engine(app: app, delegate: delegate)
+        shared.config = cfg
         ghostty_app_set_focus(app, NSApp.isActive)
         return true
+    }
+
+    /// Settings: Ghostty's defaults, then neoDEX's (`base`: font and theme), then your
+    /// own engine.conf if there is one (Ghostty's config format).
+    private static func makeConfig(_ base: String) -> ghostty_config_t? {
+        guard let cfg = ghostty_config_new() else { return nil }
+        let dir = NSHomeDirectory() + "/Library/Application Support/neoDEX"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let generated = dir + "/engine-theme.conf"
+        if (try? base.write(toFile: generated, atomically: true, encoding: .utf8)) != nil {
+            ghostty_config_load_file(cfg, generated)
+        }
+        let mine = dir + "/engine.conf"
+        if FileManager.default.fileExists(atPath: mine) { ghostty_config_load_file(cfg, mine) }
+        ghostty_config_finalize(cfg)
+        return cfg
+    }
+
+    /// New settings (a theme change): every pane picks them up.
+    func reload(config: String) {
+        guard let cfg = Self.makeConfig(config) else { return }
+        ghostty_app_update_config(app, cfg)
+        // The engine keeps using the config it's given; the one it replaced can go.
+        if let old = self.config { ghostty_config_free(old) }
+        self.config = cfg
     }
 
     private init(app: ghostty_app_t, delegate: AppDelegate) {

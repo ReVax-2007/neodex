@@ -1,0 +1,95 @@
+// What the window shows: the theme, terminal font, tabs, panels on or off. The theme and
+// font come from ~/.config/neodex/config.toml, shared with the web app.
+
+import AppKit
+import SwiftUI
+
+struct TabInfo: Identifiable, Equatable {
+    let id: Int
+    var title: String
+}
+
+@MainActor
+final class UIModel: ObservableObject {
+    @Published var theme: Theme
+    @Published var terminalOnly = UserDefaults.standard.bool(forKey: "terminalOnly") {
+        didSet { UserDefaults.standard.set(terminalOnly, forKey: "terminalOnly") }
+    }
+    @Published var tabs: [TabInfo] = []
+    @Published var activeTab = 0
+    @Published var cwd = ""
+    /// A problem with config.toml, shown in the header.
+    @Published var notice = ""
+
+    let config: FileConfig
+    var palette: Palette { theme.palette }
+
+    /// Set by the app: switch, open and close tabs.
+    var selectTab: (Int) -> Void = { _ in }
+    var newTab: () -> Void = {}
+    var closeTab: (Int) -> Void = { _ in }
+    /// The engine needs the new colours.
+    var themeChanged: (Theme) -> Void = { _ in }
+
+    init() {
+        config = FileConfig.read()
+        let chosen = config.theme ?? UserDefaults.standard.string(forKey: "theme")
+        theme = chosen.flatMap(Theme.find) ?? .fallback
+        if let spec = config.theme, Theme.find(spec) == nil {
+            notice = "config.toml: theme \"\(spec)\" isn't one the native app has yet (using \(theme.name))"
+        }
+    }
+
+    func setTheme(_ t: Theme) {
+        theme = t
+        UserDefaults.standard.set(t.id, forKey: "theme")
+        themeChanged(t)
+    }
+
+    /// The engine's settings: font, opacity, padding, then the theme's colours.
+    var engineConfig: String {
+        var lines = [
+            "font-family = \(config.fontFamily ?? "SF Mono")",
+            "font-size = \(config.fontSize ?? 13)",
+            "window-padding-x = 8",
+            "window-padding-y = 6",
+            "window-padding-balance = true",
+            "adjust-cell-height = 10%",
+        ]
+        if let o = config.backgroundOpacity { lines.append("background-opacity = \(o)") }
+        lines.append(theme.engineConfig)
+        return lines.joined(separator: "\n") + "\n"
+    }
+}
+
+/// The top-level settings of ~/.config/neodex/config.toml this app uses. (Profiles,
+/// keybindings and panels come when the config code moves into the shared core.)
+struct FileConfig {
+    var theme: String?
+    var fontFamily: String?
+    var fontSize: Double?
+    var backgroundOpacity: Double?
+
+    static func read() -> FileConfig {
+        let path = NSHomeDirectory() + "/.config/neodex/config.toml"
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return FileConfig() }
+        var c = FileConfig()
+        for raw in text.split(separator: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("[") { break } // tables ([profiles…]) come after the top-level keys
+            guard !line.hasPrefix("#"), let eq = line.firstIndex(of: "=") else { continue }
+            let key = line[..<eq].trimmingCharacters(in: .whitespaces)
+            var value = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+            if let hash = value.range(of: " #") { value = String(value[..<hash.lowerBound]).trimmingCharacters(in: .whitespaces) }
+            let string = value.hasPrefix("\"") && value.hasSuffix("\"") && value.count >= 2 ? String(value.dropFirst().dropLast()) : nil
+            switch key {
+            case "theme": c.theme = string
+            case "font-family": c.fontFamily = string
+            case "font-size": c.fontSize = Double(value)
+            case "background-opacity": c.backgroundOpacity = Double(value).map { min(1, max(0.2, $0)) }
+            default: break
+            }
+        }
+        return c
+    }
+}

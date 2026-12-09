@@ -1,0 +1,10 @@
+[package]
+name = "neodex-core"
+version = "0.1.0"
+edition = "2021"
+description = "neoDEX's shared core: system stats, battery and processes. Used by the Tauri app and the native app."
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1.0.229", features = ["derive"] }
+sysinfo = "0.40.4"

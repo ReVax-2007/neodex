@@ -1,0 +1,5 @@
+module CNeodexCore {
+    header "neodex_core.h"
+    link "neodex_corelib"
+    export *
+}

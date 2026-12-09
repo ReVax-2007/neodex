@@ -11,3 +11,5 @@ native/neodexd/target/
 native/vendor/
 native/build/
 native/app/.build/
+native/corelib/target/
+core/target/

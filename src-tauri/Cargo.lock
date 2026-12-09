@@ -2401,6 +2401,7 @@ dependencies = [
  "directories",
  "libc",
  "muda",
+ "neodex-core",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
@@ -2418,6 +2419,15 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "ureq",
  "window-vibrancy",
+]
+
+[[package]]
+name = "neodex-core"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "sysinfo",
 ]
 
 [[package]]

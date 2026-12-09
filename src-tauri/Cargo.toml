@@ -11,6 +11,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.7.6", features = [] }
 
 [dependencies]
+neodex-core = { path = "../core" }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 directories = "6"
 muda = { version = "=0.20.0", default-features = false }

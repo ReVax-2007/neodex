@@ -1,5 +1,6 @@
-// The app: one workspace from neodexd, each of its tabs a native window tab.
-// Quitting leaves every shell running; opening neoDEX again picks them up.
+// The app: one window showing a neodexd workspace (tabs, splits, floating panes) with
+// neoDEX's panels around it. Quitting leaves every shell running; opening neoDEX again
+// picks them up.
 
 import AppKit
 import GhosttyKit
@@ -8,18 +9,27 @@ import GhosttyKit
 final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     /// The workspace this app shows ($NEODEX_WORKSPACE, else "main").
     let name = ProcessInfo.processInfo.environment["NEODEX_WORKSPACE"] ?? "main"
+    let ui = UIModel()
+    private(set) var stats: StatsModel!
     private var daemon: Daemon!
     private var ws: Workspace?
     private var panes: [UInt32: PaneView] = [:]
-    private var windows: [TabWindow] = []
+    private var tabs: [TabController] = []
+    private var main: MainWindow!
     private var showFloating = true
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu()
-        guard Engine.start(delegate: self) else {
+        guard Engine.start(delegate: self, config: ui.engineConfig) else {
             fail("Ghostty's engine didn't start.")
             return
         }
+        stats = StatsModel()
+        main = MainWindow(ui: ui, stats: stats)
+        ui.selectTab = { [weak self] i in self?.selectTab(i) }
+        ui.newTab = { [weak self] in self?.newTab(from: nil) }
+        ui.closeTab = { [weak self] i in self?.closeTab(at: i) }
+        ui.themeChanged = { [weak self] t in self?.themeChanged(t) }
         do {
             daemon = try Daemon()
             let known = try daemon.list().first { $0.name == name }
@@ -28,11 +38,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             case .some: ws = try daemon.resurrect(name)
             case .none: ws = try daemon.create(name, cwd: NSHomeDirectory())
             }
+            main.window.makeKeyAndOrderFront(nil)
             render()
         } catch {
             fail("\(error)")
         }
         NSApp.activate(ignoringOtherApps: true)
+        NotificationCenter.default.addObserver(forName: NSWindow.didUpdateNotification, object: main.window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.focusMaybeChanged() }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -54,6 +68,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         NSApp.terminate(nil)
     }
 
+    private func themeChanged(_ t: Theme) {
+        Engine.shared?.reload(config: ui.engineConfig)
+        main.applyTheme(t, opacity: ui.config.backgroundOpacity ?? 1)
+        for c in tabs { c.setAccent(NSColor(srgbRed: RGB(t.accent).r / 255, green: RGB(t.accent).g / 255, blue: RGB(t.accent).b / 255, alpha: 1)) }
+    }
+
+    private var accent: NSColor {
+        let a = RGB(ui.theme.accent)
+        return NSColor(srgbRed: a.r / 255, green: a.g / 255, blue: a.b / 255, alpha: 1)
+    }
+
     // MARK: Showing the workspace
 
     private func pane(_ id: UInt32) -> PaneView {
@@ -63,56 +88,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         return v
     }
 
-    /// Fetch the workspace again (after any change) and show it. No workspace: quit.
+    /// Fetch the workspace again (after any change) and show it. No workspace left: quit.
     private func refresh() {
-        do {
-            ws = try daemon.get(name)
-        } catch {
-            ws = nil
-        }
+        ws = try? daemon.get(name)
         render()
     }
 
     private func render() {
-        log("showing \(name): \(ws.map { "\($0.tabs.count) tabs, panes \($0.tabs.flatMap(\.paneIds))" } ?? "gone")")
         guard let ws else {
             for (_, v) in panes { v.free() }
             panes = [:]
             NSApp.terminate(nil)
             return
         }
-        while windows.count < ws.tabs.count {
-            let w = TabWindow(app: self)
-            if let first = windows.first {
-                first.window.addTabbedWindow(w.window, ordered: .above)
-            }
-            windows.append(w)
-        }
-        while windows.count > ws.tabs.count {
-            let w = windows.removeLast()
-            w.tabView.subviews.forEach { $0.removeFromSuperview() }
-            w.window.delegate = nil
-            w.window.close()
-        }
+        while tabs.count < ws.tabs.count { tabs.append(TabController()) }
+        if tabs.count > ws.tabs.count { tabs.removeLast(tabs.count - ws.tabs.count) }
         for (i, tab) in ws.tabs.enumerated() {
-            windows[i].tabView.showFloating = showFloating
-            windows[i].show(tab, pane: pane)
-            windows[i].window.makeKeyAndOrderFront(nil)
+            tabs[i].view.showFloating = showFloating
+            tabs[i].show(tab, accent: accent, pane: pane)
         }
         let live = Set(ws.tabs.flatMap(\.paneIds))
         for (id, v) in panes where !live.contains(id) {
             v.free()
             panes[id] = nil
         }
-        let active = min(ws.active, windows.count - 1)
-        windows[active].window.makeKeyAndOrderFront(nil)
-        windows[active].focusFirstIfNeeded()
+        let active = min(max(ws.active, 0), tabs.count - 1)
+        ui.activeTab = active
+        main.terminal.content = tabs[active].view
+        focusActiveTab()
+        updateTitles()
+        focusMaybeChanged()
+    }
+
+    /// Keyboard to the active tab's first pane unless one of its panes has it. Again once
+    /// SwiftUI has put the terminal in the window (it can't take focus before that).
+    private func focusActiveTab() {
+        let tab = tabs[ui.activeTab]
+        let has = (main.window.firstResponder as? NSView)?.isDescendant(of: tab.view) == true
+        guard !has, let first = tab.panes.first else { return }
+        if first.window != nil {
+            main.window.makeFirstResponder(first)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, first.window != nil else { return }
+                self.main.window.makeFirstResponder(first)
+                self.focusMaybeChanged()
+            }
+        }
+    }
+
+    private func updateTitles() {
+        guard let ws else { return }
+        ui.tabs = ws.tabs.enumerated().map { i, t in
+            let focused = (main.window.firstResponder as? PaneView).flatMap { t.paneIds.contains($0.id) ? $0 : nil }
+            let first = t.paneIds.first.flatMap { panes[$0] }
+            let title = [focused?.title, first?.title, t.name].compactMap { $0 }.first { !$0.isEmpty } ?? "tab \(i + 1)"
+            return TabInfo(id: i, title: title)
+        }
+    }
+
+    private weak var lastFocused: PaneView?
+
+    /// The focused pane decides the header's folder and its tab's title.
+    private func focusMaybeChanged() {
+        let f = main.window.firstResponder as? PaneView
+        guard f !== lastFocused else { return }
+        lastFocused = f
+        updateTitles()
+        updateCwd()
+    }
+
+    private func updateCwd() {
+        guard let f = lastFocused, let cwd = daemon.paneCwd(f.id) else { return }
+        let home = NSHomeDirectory()
+        ui.cwd = cwd.hasPrefix(home) ? "~" + cwd.dropFirst(home.count) : cwd
     }
 
     private func focus(_ id: UInt32) {
-        guard let v = panes[id], let w = v.window else { return }
-        w.makeKeyAndOrderFront(nil)
-        w.makeFirstResponder(v)
+        guard let v = panes[id] else { return }
+        main.window.makeFirstResponder(v)
     }
 
     /// Change the layout, tell the daemon, show it.
@@ -127,7 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         refresh()
     }
 
-    private var focusedPane: PaneView? { NSApp.keyWindow?.firstResponder as? PaneView }
+    private var focusedPane: PaneView? { main.window.firstResponder as? PaneView }
 
     private func spawn(near pane: PaneView?) -> UInt32? {
         let cwd = pane.flatMap { daemon.paneCwd($0.id) }
@@ -135,6 +189,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     }
 
     // MARK: Actions
+
+    func selectTab(_ i: Int) {
+        guard let ws, ws.tabs.indices.contains(i), i != ui.activeTab else { return }
+        change { $0.active = i }
+        if let first = tabs[i].panes.first { main.window.makeFirstResponder(first) }
+    }
 
     func split(_ pane: PaneView, direction: String, before: Bool) {
         guard let ws, let t = ws.tabIndex(of: pane.id), let id = spawn(near: pane) else { return }
@@ -149,7 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     func newTab(from pane: PaneView?) {
         guard let id = spawn(near: pane ?? focusedPane) else { return }
         change { w in
-            w.tabs.append(Tab(name: "tab \(w.tabs.count + 1)", root: Node(pane: id)))
+            w.tabs.append(Tab(name: "", root: Node(pane: id)))
             w.active = w.tabs.count - 1
         }
         focus(id)
@@ -171,13 +231,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
 
     @objc func toggleFloatingPanes(_ sender: Any?) {
         showFloating.toggle()
-        for w in windows {
-            w.tabView.showFloating = showFloating
-            w.tabView.needsLayout = true
-            if !showFloating, w.window.firstResponder is PaneView,
-               w.tabView.floating.contains(where: { $0.0 === w.window.firstResponder }) {
-                w.focusFirstIfNeeded()
-            }
+        for c in tabs {
+            c.view.showFloating = showFloating
+            c.view.needsLayout = true
+        }
+        if !showFloating, let f = focusedPane, tabs.contains(where: { $0.view.floating.contains { $0.0 === f } }),
+           let first = tabs[ui.activeTab].panes.first {
+            main.window.makeFirstResponder(first)
         }
     }
 
@@ -185,23 +245,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     @objc func splitDown(_ sender: Any?) { if let p = focusedPane { split(p, direction: "down", before: false) } }
     @objc func newTabAction(_ sender: Any?) { newTab(from: focusedPane) }
     @objc func closePaneAction(_ sender: Any?) { if let p = focusedPane { confirmAndKill([p.id], what: "this pane") } }
+    @objc func toggleTerminalOnly(_ sender: Any?) { ui.terminalOnly.toggle() }
+    @objc func selectTabByNumber(_ sender: NSMenuItem) { selectTab(sender.tag) }
 
     func closeTab(containing pane: UInt32) {
         guard let ws, let t = ws.tabIndex(of: pane) else { return }
+        closeTab(at: t)
+    }
+
+    func closeTab(at t: Int) {
+        guard let ws, ws.tabs.indices.contains(t) else { return }
         confirmAndKill(ws.tabs[t].paneIds, what: "this tab")
     }
 
     func focusNeighbour(of pane: PaneView, next: Bool) {
-        guard let w = windows.first(where: { $0.window === pane.window }) else { return }
-        let all = w.panes + w.tabView.floating.map(\.0).filter { !$0.isHidden }
+        guard let c = tabs.first(where: { pane.isDescendant(of: $0.view) }) else { return }
+        let all = c.panes
         guard let i = all.firstIndex(where: { $0 === pane }), all.count > 1 else { return }
-        let j = (i + (next ? 1 : all.count - 1)) % all.count
-        w.window.makeFirstResponder(all[j])
-        w.updateTitle()
+        main.window.makeFirstResponder(all[(i + (next ? 1 : all.count - 1)) % all.count])
     }
 
     func titleChanged(_ pane: PaneView) {
-        windows.first { $0.window === pane.window }?.updateTitle()
+        updateTitles()
+        if pane === lastFocused { updateCwd() }
     }
 
     /// End some shells, asking first if a program other than the shell is running in one.
@@ -245,9 +311,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             main.addItem(item)
             if title == "Window" { NSApp.windowsMenu = m }
         }
-        func item(_ title: String, _ action: Selector, _ key: String, _ mods: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+        func item(_ title: String, _ action: Selector, _ key: String, _ mods: NSEvent.ModifierFlags = .command, tag: Int = 0) -> NSMenuItem {
             let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
             i.keyEquivalentModifierMask = mods
+            i.tag = tag
             return i
         }
         menu("neoDEX", [
@@ -264,6 +331,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             .separator(),
             item("Close Pane", #selector(closePaneAction(_:)), "w"),
         ])
+        menu("View", [item("Terminal Only", #selector(toggleTerminalOnly(_:)), "b")]
+            + (1...9).map { item("Tab \($0)", #selector(selectTabByNumber(_:)), "\($0)", tag: $0 - 1) })
         menu("Window", [
             item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
         ])

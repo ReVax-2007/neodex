@@ -1,5 +1,4 @@
-// A workspace tab as a native macOS window tab: its splits as NSSplitViews, its floating
-// panes on top.
+// One workspace tab: its splits as NSSplitViews, its floating panes on top.
 
 import AppKit
 
@@ -25,58 +24,42 @@ final class TabView: NSView {
 }
 
 @MainActor
-final class TabWindow: NSObject, NSWindowDelegate {
-    let window: NSWindow
-    let tabView = TabView()
-    weak var app: AppDelegate?
+final class TabController {
+    let view = TabView()
     private(set) var tab: Tab?
 
-    init(app: AppDelegate) {
-        self.app = app
-        window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 960, height: 600),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
-            backing: .buffered, defer: false)
-        super.init()
-        window.isReleasedWhenClosed = false
-        window.tabbingMode = .preferred
-        window.tabbingIdentifier = "neodex"
-        window.contentView = tabView
-        window.delegate = self
-        window.backgroundColor = .black
-        window.center()
-        window.setFrameAutosaveName("neodex-tab")
-    }
-
-    func show(_ tab: Tab, pane: (UInt32) -> PaneView) {
-        let changed = self.tab != tab
+    func show(_ tab: Tab, accent: NSColor, pane: (UInt32) -> PaneView) {
+        guard self.tab != tab else { return }
         self.tab = tab
-        guard changed else { return }
-        tabView.subviews.forEach { $0.removeFromSuperview() }
+        view.subviews.forEach { $0.removeFromSuperview() }
         let root = build(tab.root, pane: pane)
-        tabView.addSubview(root)
-        tabView.root = root
-        tabView.floating = tab.floating.compactMap { f in
+        view.addSubview(root)
+        view.root = root
+        view.floating = tab.floating.compactMap { f in
             guard let id = f.pane else { return nil }
             let v = pane(id)
             v.wantsLayer = true
             v.layer?.borderWidth = 1
-            v.layer?.borderColor = NSColor.systemTeal.cgColor
-            v.layer?.cornerRadius = 6
+            v.layer?.borderColor = accent.cgColor
+            v.layer?.cornerRadius = 4
             v.layer?.masksToBounds = true
-            tabView.addSubview(v)
+            view.addSubview(v)
             return (v, f)
         }
-        tabView.needsLayout = true
-        tabView.layoutSubtreeIfNeeded()
+        view.needsLayout = true
+        view.layoutSubtreeIfNeeded()
         applySizes(root, tab.root)
-        updateTitle()
+    }
+
+    func setAccent(_ c: NSColor) {
+        for (v, _) in view.floating { v.layer?.borderColor = c.cgColor }
     }
 
     private func build(_ node: Node, pane: (UInt32) -> PaneView) -> NSView {
         if let id = node.pane {
             let v = pane(id)
             v.layer?.borderWidth = 0
+            v.layer?.cornerRadius = 0
             return v
         }
         let split = NSSplitView()
@@ -105,35 +88,12 @@ final class TabWindow: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Tiled panes in order, then visible floating ones.
     var panes: [PaneView] {
         func collect(_ v: NSView) -> [PaneView] {
             if let p = v as? PaneView { return [p] }
             return v.subviews.flatMap(collect)
         }
-        return tabView.root.map(collect) ?? []
-    }
-
-    func focusFirstIfNeeded() {
-        if !(window.firstResponder is PaneView), let first = panes.first {
-            window.makeFirstResponder(first)
-        }
-    }
-
-    func updateTitle() {
-        let focused = (window.firstResponder as? PaneView)?.title
-        let name = tab?.name ?? ""
-        window.title = [focused, name].compactMap { $0?.isEmpty == false ? $0 : nil }.first ?? "neoDEX"
-    }
-
-    // The close button closes the tab, which ends its shells. (Quit keeps them running.)
-    func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard let first = tab?.paneIds.first else { return true }
-        app?.closeTab(containing: first)
-        return false
-    }
-
-    func windowDidBecomeKey(_ notification: Notification) {
-        focusFirstIfNeeded()
-        updateTitle()
+        return (view.root.map(collect) ?? []) + view.floating.map(\.0).filter { !$0.isHidden }
     }
 }
