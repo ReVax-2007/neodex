@@ -52,16 +52,41 @@ name = "logs"
   run = "tail -f log/development.log"
 ```
 
+## Building
+
+Ghostty's engine is built from its source, pinned to a release. Both go in `native/vendor/`, which git ignores.
+
+```sh
+cd native/vendor
+git clone --depth 1 --branch v1.4.0 https://github.com/ghostty-org/ghostty
+# Zig 0.17.0 (the version Ghostty 1.4.0 needs) from ziglang.org, unpacked into vendor/zig
+xcodebuild -downloadComponent MetalToolchain     # once: Xcode's Metal shader compiler
+cd ghostty
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer PATH=../zig:$PATH \
+  zig build -Demit-xcframework=true -Demit-macos-app=false -Dxcframework-target=native -Doptimize=ReleaseFast
+cd ../.. && ./build.sh          # native/build/NeoDEX.app, with neodexd inside
+```
+
+Run `native/build/NeoDEX.app`. It shows the workspace `main` (or `$NEODEX_WORKSPACE`), starting `neodexd` if needed. Engine settings (font, theme) go in `~/Library/Application Support/neoDEX/engine.conf`, in Ghostty's config format.
+
+In the app:
+
+- ⌘T new tab, ⌘D split right, ⇧⌘D split down, ⌥⌘F new floating pane, ⇧⌘F show or hide floating panes, ⌘[ and ⌘] move between panes. These are Ghostty's keybindings (and its copy, paste, font size and the rest), handled by neoDEX.
+- ⌘W closes a pane and ends its shell, asking first if a program is running in it. The window's close button does the same for a tab.
+- ⌘Q quits and leaves every shell running. Opening neoDEX again shows the same tabs, splits and floating panes, each with its output so far.
+
 ## Milestones
 
 1. **`neodexd`** (done): sessions, attach, replay, workspaces, layouts, saving and resurrecting.
-2. **libghostty build:** Ghostty's source pinned to a release, built as `GhosttyKit.xcframework` (needs Zig and Xcode).
-3. **App shell:** one window, one libghostty pane attached to `neodexd`.
-4. **Tabs, splits, floating panes** from `neodexd` workspaces; the session manager.
+2. **libghostty build** (done): Ghostty 1.4.0 built as `GhosttyKit.xcframework`.
+3. **App shell** (done): AppKit windows, each pane a libghostty surface running `neodexd attach-pane`.
+4. **Tabs, splits, floating panes** (done) from `neodexd` workspaces, changed with Ghostty's keybindings. Still to come: a session manager window (switch, rename, resurrect, forget), and saving divider drags.
 5. **Panels** in SwiftUI over the shared Rust core; command palette; approvals popup.
 6. **Parity** with the Tauri app (keybindings, profiles, Finder service, notifications), then switch.
 
 ## Limits now
 
 - Replay sends the raw output again, so a full-screen program (vim, htop) comes back after it redraws, which `attach-pane` triggers with a resize. Keeping a libghostty-vt screen per pane in `neodexd` would restore it exactly; that comes with milestone 2.
+- Typing goes to the engine key by key; input methods that compose characters (Japanese, Chinese, Korean, and dead keys like ⌥E) aren't wired up yet.
+- Only the workspace `main` is shown; other workspaces are reached with `neodexd attach NAME` in a terminal until the session manager exists.
 - Resurrection runs each pane's command again in its folder; what the shell had in memory (history, variables) is gone, as with Zellij.

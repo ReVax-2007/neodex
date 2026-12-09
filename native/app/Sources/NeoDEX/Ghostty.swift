@@ -1,0 +1,157 @@
+// libghostty's app object and the callbacks it makes into this app.
+
+import AppKit
+import GhosttyKit
+
+final class Engine {
+    static private(set) var shared: Engine!
+
+    let app: ghostty_app_t
+    weak var delegate: AppDelegate?
+
+    /// Start the engine. Its settings: Ghostty's defaults, then neoDEX's own engine
+    /// settings file if there is one (same format as Ghostty's config).
+    static func start(delegate: AppDelegate) -> Bool {
+        guard ghostty_init(UInt(CommandLine.argc), CommandLine.unsafeArgv) == 0,
+              let cfg = ghostty_config_new() else { return false }
+        let file = NSHomeDirectory() + "/Library/Application Support/neoDEX/engine.conf"
+        if FileManager.default.fileExists(atPath: file) {
+            ghostty_config_load_file(cfg, file)
+        }
+        ghostty_config_finalize(cfg)
+
+        var rt = ghostty_runtime_config_s(
+            userdata: nil,
+            supports_selection_clipboard: false,
+            wakeup_cb: { _ in DispatchQueue.main.async { Engine.shared.map { ghostty_app_tick($0.app) } } },
+            action_cb: { _, target, action in Engine.action(target, action) },
+            read_clipboard_cb: { ud, _, state, mimes, n, _ in Engine.readClipboard(ud, state, mimes, n) },
+            confirm_read_clipboard_cb: { ud, _, state, request in Engine.confirmClipboard(ud, state, request) },
+            write_clipboard_cb: { _, location, contents, n, _ in Engine.writeClipboard(location, contents, n) },
+            close_surface_cb: { ud, alive in
+                guard let pane = PaneView.from(ud) else { return }
+                DispatchQueue.main.async { pane.delegate?.paneClosed(pane, processAlive: alive) }
+            }
+        )
+        guard let app = ghostty_app_new(&rt, cfg) else { return false }
+        shared = Engine(app: app, delegate: delegate)
+        ghostty_app_set_focus(app, NSApp.isActive)
+        return true
+    }
+
+    private init(app: ghostty_app_t, delegate: AppDelegate) {
+        self.app = app
+        self.delegate = delegate
+    }
+
+    // MARK: Actions (keybindings and programs asking for things)
+
+    private static func action(_ target: ghostty_target_s, _ action: ghostty_action_s) -> Bool {
+        let pane = target.tag == GHOSTTY_TARGET_SURFACE ? PaneView.of(target.target.surface) : nil
+        guard let delegate = shared?.delegate else { return false }
+        switch action.tag {
+        case GHOSTTY_ACTION_NEW_SPLIT:
+            guard let pane else { return false }
+            let dir = action.action.new_split
+            let down = dir == GHOSTTY_SPLIT_DIRECTION_DOWN || dir == GHOSTTY_SPLIT_DIRECTION_UP
+            let before = dir == GHOSTTY_SPLIT_DIRECTION_LEFT || dir == GHOSTTY_SPLIT_DIRECTION_UP
+            DispatchQueue.main.async { delegate.split(pane, direction: down ? "down" : "right", before: before) }
+        case GHOSTTY_ACTION_NEW_TAB, GHOSTTY_ACTION_NEW_WINDOW:
+            DispatchQueue.main.async { delegate.newTab(from: pane) }
+        case GHOSTTY_ACTION_CLOSE_TAB, GHOSTTY_ACTION_CLOSE_WINDOW:
+            guard let pane else { return false }
+            DispatchQueue.main.async { delegate.closeTab(containing: pane.id) }
+        case GHOSTTY_ACTION_GOTO_SPLIT:
+            guard let pane else { return false }
+            let next = action.action.goto_split != GHOSTTY_GOTO_SPLIT_PREVIOUS
+                && action.action.goto_split != GHOSTTY_GOTO_SPLIT_LEFT
+                && action.action.goto_split != GHOSTTY_GOTO_SPLIT_UP
+            DispatchQueue.main.async { delegate.focusNeighbour(of: pane, next: next) }
+        case GHOSTTY_ACTION_SET_TITLE:
+            guard let pane, let p = action.action.set_title.title else { return false }
+            let title = String(cString: p)
+            DispatchQueue.main.async { pane.title = title; delegate.titleChanged(pane) }
+        case GHOSTTY_ACTION_RING_BELL:
+            DispatchQueue.main.async { NSSound.beep() }
+        case GHOSTTY_ACTION_QUIT:
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+        default:
+            return false
+        }
+        return true
+    }
+
+    // MARK: Clipboard (plain text)
+
+    private static let textMime = "text/plain"
+
+    private static func complete(_ surface: ghostty_surface_t, _ state: UnsafeMutableRawPointer?, text: String?, confirmed: Bool) {
+        guard let text else {
+            ghostty_surface_deny_clipboard_request(surface, state)
+            return
+        }
+        textMime.withCString { mime in
+            text.withCString { data in
+                var content = ghostty_clipboard_content_s(mime: mime, data: data, len: strlen(data))
+                withUnsafePointer(to: &content) { ptr in
+                    var done = ghostty_clipboard_complete_s(
+                        contents: ptr, contents_len: 1, available: nil, available_len: 0,
+                        confirmed: confirmed, remember: false)
+                    ghostty_surface_complete_clipboard_request(surface, &done, state)
+                }
+            }
+        }
+    }
+
+    private static func readClipboard(
+        _ ud: UnsafeMutableRawPointer?, _ state: UnsafeMutableRawPointer?,
+        _ mimes: UnsafePointer<UnsafePointer<CChar>?>?, _ n: Int
+    ) -> ghostty_clipboard_read_result_e {
+        guard let surface = PaneView.from(ud)?.surface else { return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED }
+        let wantsText = (0..<n).contains { i in mimes?[i].map { String(cString: $0).hasPrefix("text/plain") } ?? false }
+        guard wantsText, let text = NSPasteboard.general.string(forType: .string) else {
+            return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE
+        }
+        complete(surface, state, text: text, confirmed: false)
+        return GHOSTTY_CLIPBOARD_READ_STARTED
+    }
+
+    /// The engine asks before a risky paste (it could run commands) and before a program
+    /// reads the clipboard. Pastes are asked about; programs reading it are refused.
+    private static func confirmClipboard(
+        _ ud: UnsafeMutableRawPointer?, _ state: UnsafeMutableRawPointer?,
+        _ request: ghostty_clipboard_request_e
+    ) {
+        guard let pane = PaneView.from(ud), let surface = pane.surface else { return }
+        DispatchQueue.main.async {
+            guard request == GHOSTTY_CLIPBOARD_REQUEST_PASTE,
+                  let text = NSPasteboard.general.string(forType: .string) else {
+                ghostty_surface_deny_clipboard_request(surface, state)
+                return
+            }
+            let alert = NSAlert()
+            alert.messageText = "Paste text that can run commands?"
+            alert.informativeText = "It has line breaks or control characters, so the shell may run it as soon as it's pasted."
+            alert.addButton(withTitle: "Paste")
+            alert.addButton(withTitle: "Cancel")
+            let ok = alert.runModal() == .alertFirstButtonReturn
+            complete(surface, state, text: ok ? text : nil, confirmed: true)
+        }
+    }
+
+    private static func writeClipboard(
+        _ location: ghostty_clipboard_e, _ contents: UnsafePointer<ghostty_clipboard_content_s>?, _ n: Int
+    ) {
+        guard location == GHOSTTY_CLIPBOARD_STANDARD, let contents else { return }
+        for i in 0..<n {
+            let c = contents[i]
+            guard let mime = c.mime, String(cString: mime).hasPrefix("text/plain"), let data = c.data else { continue }
+            let text = String(decoding: UnsafeRawBufferPointer(start: data, count: c.len), as: UTF8.self)
+            DispatchQueue.main.async {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+            return
+        }
+    }
+}

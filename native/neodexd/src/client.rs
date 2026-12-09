@@ -134,6 +134,13 @@ pub fn attach_pane(dir: &Path, exe: &Path, pane: u32) -> io::Result<i32> {
     let (cols, rows) = term_size();
     let (mut r, w) = attach(connect_or_start(dir, exe)?, pane, cols, rows)?;
     let _raw = RawMode::enable();
+    let mut out = io::stdout().lock();
+    // Start from a clean screen: whatever ran before us (macOS `login` prints "Last login")
+    // isn't part of the pane, whose own output is replayed next.
+    // SAFETY: isatty on stdout.
+    if unsafe { libc::isatty(1) } == 1 {
+        out.write_all(b"\x1b[H\x1b[2J\x1b[3J")?;
+    }
 
     // Keys → pane.
     let mut keys = w.try_clone()?;
@@ -167,7 +174,6 @@ pub fn attach_pane(dir: &Path, exe: &Path, pane: u32) -> io::Result<i32> {
         }
     });
     // Pane → screen.
-    let mut out = io::stdout().lock();
     loop {
         match proto::read_frame(&mut r) {
             Ok((proto::OUTPUT, data)) => {

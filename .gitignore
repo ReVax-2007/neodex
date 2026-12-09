@@ -8,3 +8,6 @@ src-tauri/gen/
 .impeccable/hook.cache.json
 .claude/settings.local.json
 native/neodexd/target/
+native/vendor/
+native/build/
+native/app/.build/
