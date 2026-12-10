@@ -58,8 +58,14 @@ final class Daemon {
                 Darwin.connect(s, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
             }
         }
-        if ok { fd = s } else { close(s) }
-        return ok
+        guard ok else { close(s); return false }
+        // A daemon that went away is an error to report, not a SIGPIPE that kills the app.
+        var on: Int32 = 1
+        setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        if fd >= 0 { close(fd) }
+        fd = s
+        buffer.removeAll()
+        return true
     }
 
     private func send(_ obj: [String: Any]) throws {
@@ -69,7 +75,8 @@ final class Daemon {
             var off = 0
             while off < raw.count {
                 let n = write(fd, raw.baseAddress! + off, raw.count - off)
-                if n <= 0 { throw DaemonError(description: "neodexd went away") }
+                if n < 0, errno == EINTR { continue }
+                if n <= 0 { throw DaemonError(description: Self.gone) }
                 off += n
             }
         }
@@ -88,18 +95,36 @@ final class Daemon {
             }
             var chunk = [UInt8](repeating: 0, count: 65536)
             let n = read(fd, &chunk, chunk.count)
-            if n <= 0 { throw DaemonError(description: "neodexd went away") }
+            if n < 0, errno == EINTR { continue }
+            if n <= 0 { throw DaemonError(description: Self.gone) }
             buffer.append(contentsOf: chunk[0..<n])
         }
     }
 
-    /// Send a request (`op` plus its fields); the reply's data.
+    /// Send a request (`op` plus its fields); the reply's data. A dropped connection is
+    /// made again once: a daemon that restarted answers; one that is gone fails again.
     @discardableResult
     func request(_ op: String, _ fields: [String: Any] = [:]) throws -> Any? {
         var obj = fields
         obj["op"] = op
-        try send(obj)
-        return try reply()
+        do {
+            try send(obj)
+            return try reply()
+        } catch let e as DaemonError where e.description == Self.gone {
+            guard connect() else { throw e }
+            try send(["hello": "control"])
+            _ = try reply()
+            try send(obj)
+            return try reply()
+        }
+    }
+    static let gone = "neodexd went away"
+
+    /// The workspace isn't running: the daemon says so, or the daemon itself is gone (even
+    /// after connecting again), which ended its shells. Other errors are passing.
+    static func isNotRunning(_ error: Error) -> Bool {
+        guard let d = (error as? DaemonError)?.description else { return false }
+        return d.hasPrefix("no workspace") || d == gone
     }
 
     private func decode<T: Decodable>(_ value: Any?) throws -> T {

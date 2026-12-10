@@ -246,10 +246,10 @@ pub extern "C" fn neodex_approvals_start(
     cb: extern "C" fn(*const c_char, *mut std::ffi::c_void),
     ctx: *mut std::ffi::c_void,
 ) -> *mut c_char {
-    let approvals = std::sync::Arc::new(Approvals::default());
-    if APPROVALS.set(approvals.clone()).is_err() {
+    if APPROVALS.get().is_some() {
         return result::<()>(Err("already started".into()));
     }
+    let approvals = std::sync::Arc::new(Approvals::default());
     let ctx = Ctx(ctx);
     let started = approvals.serve(
         move |e| {
@@ -264,6 +264,10 @@ pub extern "C" fn neodex_approvals_start(
         },
         None,
     );
+    // Only once it's listening: a failed start (port taken) can be tried again later.
+    if started.is_ok() && APPROVALS.set(approvals).is_err() {
+        return result::<()>(Err("already started".into()));
+    }
     result(started)
 }
 

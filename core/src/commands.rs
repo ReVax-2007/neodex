@@ -75,16 +75,27 @@ fn ask_shell(shell: &str) -> Option<String> {
         .spawn()
         .ok()?;
     let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf);
-        buf
+    // Read as it comes: something the rc files started in the background can keep the pipe
+    // open after the shell exits, so its end may never come.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        while let Ok(n) = stdout.read(&mut buf) {
+            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
     });
     let start = Instant::now();
+    let deadline = start + Duration::from_secs(5);
+    let mut out = Vec::new();
     loop {
+        while let Ok(chunk) = rx.try_recv() {
+            out.extend(chunk);
+        }
         match child.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if start.elapsed() < Duration::from_secs(5) => std::thread::sleep(Duration::from_millis(25)),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -92,7 +103,12 @@ fn ask_shell(shell: &str) -> Option<String> {
             }
         }
     }
-    reader.join().ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+    // The shell is done: take the rest, waiting briefly rather than for an end that may not come.
+    let grace = Instant::now() + Duration::from_millis(300);
+    while let Ok(chunk) = rx.recv_timeout(grace.saturating_duration_since(Instant::now())) {
+        out.extend(chunk);
+    }
+    Some(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// `name=value`, `name='value'` (zsh) or `alias name='value'` (bash).
@@ -175,6 +191,19 @@ fn top_commands(lines: &[String], max: usize) -> Vec<Frequent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_background_process_from_the_rc_files_doesnt_hang_reading_the_shell() {
+        // A "shell" that leaves something running with its stdout.
+        let script = std::env::temp_dir().join(format!("neodex-fake-shell-{}", std::process::id()));
+        std::fs::write(&script, "#!/bin/sh\nsleep 20 &\necho ll=ls\n").unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let start = Instant::now();
+        let out = ask_shell(script.to_str().unwrap());
+        let _ = std::fs::remove_file(&script);
+        assert!(start.elapsed() < Duration::from_secs(3), "took {:?}", start.elapsed());
+        assert_eq!(out.as_deref().map(str::trim), Some("ll=ls"));
+    }
 
     #[test]
     fn aliases_from_zsh_and_bash() {

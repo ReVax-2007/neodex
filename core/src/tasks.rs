@@ -185,6 +185,8 @@ fn parse_due(input: &str, now: NaiveDateTime) -> Result<NaiveDateTime, String> {
     match s.as_str() {
         "" | "eod" | "eob" | "today" => at(today, 17),
         "tomorrow" => at(today + chrono::Duration::days(1), 9),
+        // This week's Friday, which on a Friday is today (like `eom` on the last day).
+        "eow" if today.weekday() == Weekday::Fri => at(today, 17),
         "eow" => at(weekday(Weekday::Fri), 17),
         "eom" => {
             let first_next = if today.month() == 12 {
@@ -334,6 +336,7 @@ mod tests {
         let now = at("2026-11-26 10:30"); // a Thursday
         assert_eq!(parse_due("", now).unwrap(), at("2026-11-26 17:00"));
         assert_eq!(parse_due("eow", now).unwrap(), at("2026-11-27 17:00"));
+        assert_eq!(parse_due("eow", at("2026-11-27 08:00")).unwrap(), at("2026-11-27 17:00")); // on a Friday
         assert_eq!(parse_due("eom", now).unwrap(), at("2026-11-30 17:00"));
         assert_eq!(parse_due("Thursday", now).unwrap(), at("2026-12-03 09:00"));
         assert_eq!(parse_due("mon", now).unwrap(), at("2026-11-30 09:00"));

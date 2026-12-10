@@ -197,7 +197,7 @@ struct CommandsPanel: View {
             }
         }
         .overlay(alignment: .topTrailing) {
-            Button(model.loading ? "reading…" : model.shell?.shell ?? "") { model.load() }
+            Button(model.loading ? "reading…" : model.shell?.shell ?? "try again") { model.load() }
                 .buttonStyle(.plain)
                 .font(Type.ui(Type.meta)).foregroundColor(p.muted)
                 .disabled(model.loading)

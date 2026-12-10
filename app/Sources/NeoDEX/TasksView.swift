@@ -86,17 +86,20 @@ final class TasksPage: ObservableObject {
     func listChanged() {
         guard let id = selectedId else { return }
         guard let s = tasks.first(where: { $0.id == id }) else { selectedId = nil; return }
-        if !dirty { resetDraft(s) }
+        // Just saved counts as clean: the core normalises what it stores ("friday" becomes a
+        // date), so the draft won't equal the stored task even though nothing is unsaved.
+        if !showsDirty { resetDraft(s) }
     }
 
     func resetDraft(_ t: TaskItem) {
         draft = Draft(title: t.title, body: t.body, priority: t.priority, due: TasksModel.editDue(t))
+        savedDraft = nil
         editError = ""
     }
 
     func select(_ id: Int32?) {
         guard id != selectedId else { return }
-        if dirty {
+        if showsDirty {
             // Keep the edits on screen if they can't be saved.
             return save { [weak self] ok in if ok { self?.select(id) } }
         }
@@ -105,7 +108,7 @@ final class TasksPage: ObservableObject {
     }
 
     func save(then: ((Bool) -> Void)? = nil) {
-        guard let s = selected, dirty else { then?(true); return }
+        guard let s = selected, showsDirty else { then?(true); return }
         let d = draft
         model.update(s, title: d.title, body: d.body, priority: d.priority, due: d.due) { [weak self] e in
             guard let self else { return }

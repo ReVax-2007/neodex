@@ -265,12 +265,15 @@ final class TasksModel: ObservableObject {
 
     // MARK: Dates, as the web app shows them
 
-    nonisolated static func date(_ s: String) -> Date? {
+    /// Built once: sorting calls this for every comparison. (DateFormatter is thread-safe.)
+    nonisolated private static let parser: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
-        return f.date(from: s)
-    }
+        return f
+    }()
+
+    nonisolated static func date(_ s: String) -> Date? { parser.date(from: s) }
 
     /// `YYYY-MM-DD HH:MM`, for the edit field.
     static func editDue(_ t: TaskItem) -> String {

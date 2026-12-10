@@ -5,6 +5,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -142,8 +143,14 @@ pub fn attach_pane(dir: &Path, exe: &Path, pane: u32) -> io::Result<i32> {
         out.write_all(b"\x1b[H\x1b[2J\x1b[3J")?;
     }
 
-    // Keys → pane.
-    let mut keys = w.try_clone()?;
+    // The connection keys and sizes go to: swapped when we attach again.
+    let conn = Arc::new(Mutex::new(w));
+    let send = |conn: &Arc<Mutex<UnixStream>>, kind: u8, data: &[u8]| {
+        let mut w = conn.lock().unwrap_or_else(|e| e.into_inner());
+        proto::write_frame(&mut *w, kind, data)
+    };
+    // Keys → pane. A failed write is dropped: either we're attaching again or about to exit.
+    let keys = conn.clone();
     std::thread::spawn(move || {
         let mut stdin = io::stdin().lock();
         let mut buf = [0u8; 8192];
@@ -151,15 +158,13 @@ pub fn attach_pane(dir: &Path, exe: &Path, pane: u32) -> io::Result<i32> {
             match stdin.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    if proto::write_frame(&mut keys, proto::INPUT, &buf[..n]).is_err() {
-                        break;
-                    }
+                    let _ = send(&keys, proto::INPUT, &buf[..n]);
                 }
             }
         }
     });
     // Size changes → pane (checked often; cheaper and simpler than a SIGWINCH handler).
-    let mut sizes = w;
+    let sizes = conn.clone();
     std::thread::spawn(move || {
         let mut last = (cols, rows);
         loop {
@@ -167,9 +172,7 @@ pub fn attach_pane(dir: &Path, exe: &Path, pane: u32) -> io::Result<i32> {
             let now = term_size();
             if now != last {
                 last = now;
-                if proto::write_frame(&mut sizes, proto::RESIZE, &proto::resize_data(now.0, now.1)).is_err() {
-                    break;
-                }
+                let _ = send(&sizes, proto::RESIZE, &proto::resize_data(now.0, now.1));
             }
         }
     });
@@ -184,7 +187,17 @@ pub fn attach_pane(dir: &Path, exe: &Path, pane: u32) -> io::Result<i32> {
                 return Ok(data.try_into().map(i32::from_be_bytes).unwrap_or(0));
             }
             Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(0),
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                // Cut off without an exit: the daemon dropped us for falling behind. Attach
+                // again (the replay redraws the screen); if the pane or daemon is gone, stop.
+                let (cols, rows) = term_size();
+                let Ok((r2, w2)) = connect(dir).and_then(|s| attach(s, pane, cols, rows)) else {
+                    return Ok(0);
+                };
+                out.write_all(b"\x1b[H\x1b[2J\x1b[3J")?;
+                r = r2;
+                *conn.lock().unwrap_or_else(|e| e.into_inner()) = w2;
+            }
             Err(e) => return Err(e),
         }
     }

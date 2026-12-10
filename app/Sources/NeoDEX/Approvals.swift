@@ -47,10 +47,12 @@ final class ApprovalsModel: ObservableObject {
 
     var current: ApprovalRequest? { queue.first }
 
-    /// Starts the server. If the port is taken (the Tauri neoDEX is running), the agents'
-    /// requests go there instead and this app shows none.
+    /// Starts the server. If the port is taken (the legacy neoDEX is running), the agents'
+    /// requests go there instead; this tries again every 30 s and takes over once it's free.
     func start() {
-        let ctx = Unmanaged.passRetained(self).toOpaque()
+        // Kept for the life of the process: the listener calls back with it.
+        let ctx = Unmanaged.passUnretained(self).toOpaque()
+        if !retained { _ = Unmanaged.passRetained(self); retained = true }
         let r: CoreError? = Core.decode(neodex_approvals_start({ json, ctx in
             guard let json, let ctx,
                   let obj = try? JSONSerialization.jsonObject(with: Data(String(cString: json).utf8)) as? [String: Any]
@@ -63,15 +65,22 @@ final class ApprovalsModel: ObservableObject {
                 if let closed { model.remove(closed) }
             }
         }, ctx))
-        if let e = r?.error { log("approvals: \(e)") }
+        if let e = r?.error, !e.contains("already started") {
+            log("approvals: \(e)")
+            // The port is likely held by another app: take over once it quits.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [self] in start() }
+        }
     }
+    private var retained = false
 
     private func add(_ r: ApprovalRequest) {
         guard !queue.contains(where: { $0.id == r.id }) else { return }
-        let wasEmpty = queue.isEmpty
+        let before = current?.id
         queue.append(r)
         queue.sort { $0.id < $1.id }
-        if wasEmpty { shownAt = Date() }
+        // An older request arriving late goes first: re-arm, so a click meant for the one
+        // that was showing can't answer it.
+        if current?.id != before { shownAt = Date() }
         NSApp.requestUserAttention(.informationalRequest)
     }
 

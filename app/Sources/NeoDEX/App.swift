@@ -172,8 +172,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     }
 
     /// Fetch the workspace again (after any change) and show it. No workspace left: quit.
+    /// Any other failure keeps what's on screen: the shells are likely fine.
     private func refresh() {
-        ws = try? daemon.get(name)
+        do {
+            ws = try daemon.get(name)
+        } catch where Daemon.isNotRunning(error) {
+            ws = nil
+        } catch {
+            log("refresh: \(error)")
+            ui.notice = "Couldn't reach neodexd: \(error)"
+            NSSound.beep()
+            return
+        }
         render()
     }
 
@@ -264,13 +274,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         main.window.makeFirstResponder(v)
     }
 
-    /// Change the layout, tell the daemon, show it.
-    private func change(_ edit: (inout Workspace) -> Void) {
+    /// Change the layout, tell the daemon, show it. A pane just spawned for the change
+    /// (`placing`) is ended if the change fails, so it doesn't run on unseen.
+    private func change(placing new: UInt32? = nil, _ edit: (inout Workspace) -> Void) {
         guard var w = ws else { return }
         edit(&w)
         do {
             try daemon.setLayout(name, w)
         } catch {
+            log("layout: \(error)")
+            if let new { try? daemon.killPane(new) }
             NSSound.beep()
         }
         refresh()
@@ -305,7 +318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
 
     func split(_ pane: PaneView, direction: String, before: Bool) {
         guard let ws, let t = ws.tabIndex(of: pane.id), let id = spawn(near: pane) else { return }
-        change { w in
+        change(placing: id) { w in
             // A floating pane splits the tab's first pane instead.
             let target = w.tabs[t].root.paneIds.contains(pane.id) ? pane.id : w.tabs[t].root.paneIds.first!
             _ = w.tabs[t].root.split(target, direction: direction, before: before, new: id)
@@ -323,7 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
 
     private func newTab(id: UInt32?) {
         guard let id else { return }
-        change { w in
+        change(placing: id) { w in
             w.tabs.append(Tab(name: "", root: Node(pane: id)))
             w.active = w.tabs.count - 1
         }
@@ -333,7 +346,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     @objc func newFloatingPane(_ sender: Any?) {
         guard let near = focusedPane, let ws, let t = ws.tabIndex(of: near.id), let id = spawn(near: near) else { return }
         showFloating = true
-        change { w in
+        change(placing: id) { w in
             var f = Floating()
             f.pane = id
             let n = Double(w.tabs[t].floating.count % 5) * 4

@@ -73,6 +73,7 @@ final class Places: ObservableObject {
     func isPinned(_ dir: String) -> Bool { saved.pinned.contains(dir) }
 
     func togglePin(_ dir: String) {
+        guard !dir.isEmpty else { return } // no folder yet
         if isPinned(dir) { saved.pinned.removeAll { $0 == dir } } else { saved.pinned.append(dir) }
         persist()
     }

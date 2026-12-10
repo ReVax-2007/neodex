@@ -100,9 +100,23 @@ final class FileDoc: NSObject, ObservableObject, NSTextViewDelegate {
         syntax.apply(to: storage, font: font, palette: palette)
     }
 
+    /// When the file was last changed on disk, as of our last read or save.
+    private var diskStamp: Date?
+    nonisolated private static func modified(_ path: String) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+    }
+
+    /// Showing the tab again: pick up changes made elsewhere (in a terminal, say), unless
+    /// there are edits here, which `save` then asks about.
+    func reloadIfChanged() {
+        guard case .text = mode, !dirty, Self.modified(path) != diskStamp else { return }
+        load()
+    }
+
     private func load() {
         let path = path, ext = ext
         DispatchQueue.global(qos: .userInitiated).async {
+            let stamp = Self.modified(path) // before reading: a change during the read shows up next time
             let loaded: (Mode, String, String) // mode, text, note
             if imageExtensions.contains(ext) {
                 let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? UInt64) ?? 0
@@ -126,6 +140,7 @@ final class FileDoc: NSObject, ObservableObject, NSTextViewDelegate {
                 }
             }
             DispatchQueue.main.async { [self] in
+                diskStamp = stamp
                 if case .text = loaded.0 {
                     textView.string = loaded.1
                     // Compare against the text view's own copy, so a fresh file never shows as modified.
@@ -154,6 +169,14 @@ final class FileDoc: NSObject, ObservableObject, NSTextViewDelegate {
     func save() -> Bool {
         guard case .text = mode, !saving else { return !dirty }
         guard dirty else { return true }
+        if Self.modified(path) != diskStamp {
+            let a = NSAlert()
+            a.messageText = "\(name) changed on disk since you opened it."
+            a.informativeText = "Saving replaces those changes with yours."
+            a.addButton(withTitle: "Save Anyway")
+            a.addButton(withTitle: "Cancel")
+            guard a.runModal() == .alertFirstButtonReturn else { return false }
+        }
         saving = true
         defer { saving = false }
         let text = textView.string
@@ -163,6 +186,7 @@ final class FileDoc: NSObject, ObservableObject, NSTextViewDelegate {
             return false
         }
         saved = text
+        diskStamp = Self.modified(path)
         dirty = textView.string != saved
         note = ""
         return !dirty
@@ -192,7 +216,10 @@ final class OpenFiles: ObservableObject {
     @Published private(set) var docs: [FileDoc] = []
     /// The file tab shown in place of the terminal, if any.
     @Published var active: String? {
-        didSet { if active != nil { tasksShown = false } }
+        didSet {
+            if active != nil { tasksShown = false }
+            if active != oldValue { current?.reloadIfChanged() }
+        }
     }
     /// The TASKS tab is shown in place of the terminal.
     @Published var tasksShown = false {
@@ -427,7 +454,11 @@ private struct MarkdownView: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         let tv = scroll.documentView as! NSTextView
-        let key = text.hashValue ^ palette.accent.description.hashValue
+        // Every colour counts: themes can share an accent and differ in the rest.
+        var h = Hasher()
+        h.combine(text)
+        h.combine(String(describing: palette))
+        let key = h.finalize()
         guard context.coordinator.shown != key else { return }
         context.coordinator.shown = key
         tv.linkTextAttributes = [.foregroundColor: NSColor(palette.accent), .underlineStyle: NSUnderlineStyle.single.rawValue, .cursor: NSCursor.pointingHand]

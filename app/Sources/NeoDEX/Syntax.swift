@@ -167,7 +167,7 @@ private extension Syntax {
     // Comments
     static let slashLine = "//[^\\n]*"
     static let slashBlock = "/\\*[\\s\\S]*?(?:\\*/|$)"
-    static let hashLine = "(?<![\\w$\\\\])#(?![{!])[^\\n]*"
+    static let hashLine = "(?<![\\w$\\\\{])#(?![{!])[^\\n]*"
     // Strings
     static let double = "\"(?:\\\\.|[^\"\\\\\\n])*\""
     static let single = "'(?:\\\\.|[^'\\\\\\n])*'"
@@ -214,7 +214,8 @@ private extension Syntax {
         case "ruby":
             return code(id, comments: [hashLine], strings: [double, single], extra: [(re(":\\w+"), .constant)])
         case "shell":
-            let (s, n) = scan(comments: [hashLine], strings: [double, single])
+            // Single quotes in the shell have no escapes: '\' is a whole string.
+            let (s, n) = scan(comments: [hashLine], strings: [double, "'[^']*'"])
             return Syntax(words: [(number, .constant), (words(keywords[id]!), .keyword),
                                   (re("\\$\\{?[\\w@#?*!$-]+\\}?"), .attribute), (re("^\\s*[\\w-]+(?=\\s*\\(\\))", [.anchorsMatchLines]), .function)],
                           commentsAndStrings: s, commentGroups: n, after: [])

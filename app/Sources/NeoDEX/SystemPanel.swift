@@ -354,7 +354,9 @@ enum ProcessMenu {
         if let err = Core.kill(proc.pid, force: force) {
             done(err, false)
         } else {
-            done("\(force ? "Force quit" : "Asked") \(proc.name) \(force ? "" : "to quit")".trimmingCharacters(in: .whitespaces), true)
+            done("\(force ? "Force quit" : "Asked") \(proc.name) \(force ? "" : "to quit")".trimmingCharacters(in: .whitespaces), force)
+            // A polite quit can be refused or take a while (a save dialog): the row stays
+            // until the process is really gone.
         }
     }
 }

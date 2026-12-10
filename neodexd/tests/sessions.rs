@@ -152,3 +152,60 @@ fn sessions_outlive_terminals_and_workspaces_come_back() {
 
     ask(&mut c, Request::Stop);
 }
+
+#[test]
+fn a_pane_that_stops_reading_input_doesnt_stall_the_daemon() {
+    std::env::set_var("NEODEXD_SHELL", "/bin/sh");
+    let tmp = tempfile::Builder::new().prefix("nd").tempdir_in("/tmp").unwrap();
+    let dir = tmp.path().to_path_buf();
+    {
+        let dir = dir.clone();
+        std::thread::spawn(move || neodexd::server::serve(&dir).unwrap());
+    }
+    let mut c = Control::new(wait_for_socket(&dir)).unwrap();
+    let live: Workspace = serde_json::from_value(ask(&mut c, Request::Create { name: "w".into(), layout: None, cwd: None })).unwrap();
+    let stuck = layout::pane_ids(&live)[0];
+    // A raw-mode program that sleeps instead of reading: a big paste fills the pty and blocks.
+    let (mut r, mut w) = attach(&dir, stuck);
+    proto::write_frame(&mut w, proto::INPUT, b"stty raw -echo; echo stuck-$((1+1)); sleep 30\r").unwrap();
+    read_until(&mut r, "stuck-2");
+    {
+        let dir = dir.clone();
+        std::thread::spawn(move || {
+            let mut c = Control::new(client::connect(&dir).unwrap()).unwrap();
+            let _ = c.request(&Request::Input { pane: stuck, text: "x".repeat(256 * 1024) });
+        });
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    // Everything else still answers.
+    let start = Instant::now();
+    let other: u64 = ask(&mut c, Request::Spawn { name: "w".into(), cwd: None, run: Some("echo other-$((3*3))".into()) }).as_u64().unwrap();
+    let (mut r2, _w2) = attach(&dir, other as u32);
+    read_until(&mut r2, "other-9");
+    assert!(start.elapsed() < Duration::from_secs(5));
+    let _ = ask(&mut c, Request::Kill { name: "w".into() });
+    let _ = c.request(&Request::Stop);
+}
+
+#[test]
+fn a_layout_cant_drop_a_running_pane() {
+    std::env::set_var("NEODEXD_SHELL", "/bin/sh");
+    let tmp = tempfile::Builder::new().prefix("nd").tempdir_in("/tmp").unwrap();
+    let dir = tmp.path().to_path_buf();
+    {
+        let dir = dir.clone();
+        std::thread::spawn(move || neodexd::server::serve(&dir).unwrap());
+    }
+    let mut c = Control::new(wait_for_socket(&dir)).unwrap();
+    let ws = layout::parse_layout("[[tabs]]\n[[tabs]]\n", Path::new("/nonexistent-home"), Path::new("/")).unwrap();
+    let mut live: Workspace = serde_json::from_value(ask(&mut c, Request::Create { name: "w".into(), layout: Some(ws), cwd: None })).unwrap();
+    assert_eq!(layout::pane_ids(&live).len(), 2);
+    live.tabs.pop();
+    live.active = 0;
+    let err = c.request(&Request::SetLayout { name: "w".into(), workspace: live }).unwrap().unwrap_err();
+    assert!(err.contains("missing from the layout"), "{err}");
+    let now: Workspace = serde_json::from_value(ask(&mut c, Request::Get { name: "w".into() })).unwrap();
+    assert_eq!(layout::pane_ids(&now).len(), 2, "unchanged");
+    let _ = ask(&mut c, Request::Kill { name: "w".into() });
+    let _ = c.request(&Request::Stop);
+}

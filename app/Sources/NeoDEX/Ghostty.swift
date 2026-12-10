@@ -148,7 +148,8 @@ final class Engine {
         _ request: ghostty_clipboard_request_e
     ) {
         guard let pane = PaneView.from(ud), let surface = pane.surface else { return }
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak pane] in
+            guard pane?.surface == surface else { return } // the pane closed meanwhile
             guard request == GHOSTTY_CLIPBOARD_REQUEST_PASTE,
                   let text = NSPasteboard.general.string(forType: .string) else {
                 ghostty_surface_deny_clipboard_request(surface, state)
@@ -160,6 +161,9 @@ final class Engine {
             alert.addButton(withTitle: "Paste")
             alert.addButton(withTitle: "Cancel")
             let ok = alert.runModal() == .alertFirstButtonReturn
+            // The modal runs the event loop: the pane may have closed (and its surface been
+            // freed) while it was up.
+            guard pane?.surface == surface else { return }
             complete(surface, state, text: ok ? text : nil, confirmed: true)
         }
     }

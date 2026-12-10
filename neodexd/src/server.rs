@@ -1,8 +1,9 @@
 //! The daemon: owns every pane's shell, keeps workspaces, saves them for resurrection.
 //!
 //! Locking: one mutex over all state. Pane output is written to attached clients while it
-//! is held, so client sockets get a write timeout; a client that can't keep up is dropped
-//! (it can attach again and gets the replay).
+//! is held, so client sockets get a write timeout; a client that can't keep up is cut off
+//! (`attach-pane` attaches again and gets the replay). Typing into a pane is the exception:
+//! each pane's input has its own lock, so a program that stops reading can't stall the rest.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -43,7 +44,8 @@ impl Ring {
 struct Pane {
     ws: String,
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    /// Its own lock: a program that stops reading its input blocks this, not the daemon.
+    writer: Writer,
     killer: Box<dyn ChildKiller + Send + Sync>,
     pid: Option<u32>,
     ring: Ring,
@@ -60,6 +62,15 @@ struct State {
 }
 
 type Shared = Arc<Mutex<State>>;
+type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
+
+/// Type into a pane. Call it without the state lock held: the write blocks while the
+/// pane's program isn't reading.
+fn type_into(w: &Writer, data: &[u8]) -> io::Result<()> {
+    let mut w = w.lock().unwrap_or_else(|e| e.into_inner());
+    w.write_all(data)?;
+    w.flush()
+}
 
 fn lock(s: &Shared) -> MutexGuard<'_, State> {
     s.lock().unwrap_or_else(|e| e.into_inner())
@@ -203,7 +214,9 @@ fn attach(mut r: BufReader<UnixStream>, mut w: UnixStream, shared: &Shared, pane
         let Some(p) = st.panes.get_mut(&pane) else { break Ok(()) };
         match kind {
             proto::INPUT => {
-                let _ = p.writer.write_all(&data).and_then(|_| p.writer.flush());
+                let w = p.writer.clone();
+                drop(st);
+                let _ = type_into(&w, &data);
             }
             proto::RESIZE => {
                 if let Some((c, rw)) = proto::parse_resize(&data) {
@@ -251,18 +264,19 @@ fn spawn_pane(shared: &Shared, st: &mut State, ws: &str, cwd: Option<&str>, run:
     cmd.env("TERM_PROGRAM", "neodex");
     cmd.env("NEODEX_PANE", id.to_string());
     cmd.env("NEODEX_WORKSPACE", ws);
+    // Everything that can fail goes before the shell starts, so a failure leaves nothing running.
+    let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+    let writer = Arc::new(Mutex::new(pair.master.take_writer().map_err(|e| e.to_string())?));
     let mut child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
     drop(pair.slave);
-    let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-    let killer = child.clone_killer();
+    let mut killer = child.clone_killer();
     let pid = child.process_id();
     st.next_pane += 1;
     st.panes.insert(id, Pane {
         ws: ws.to_string(),
         master: pair.master,
-        writer,
-        killer,
+        writer: writer.clone(),
+        killer: child.clone_killer(),
         pid,
         ring: Ring(VecDeque::new()),
         clients: Vec::new(),
@@ -271,7 +285,7 @@ fn spawn_pane(shared: &Shared, st: &mut State, ws: &str, cwd: Option<&str>, run:
 
     // Output: into the replay buffer and to every attached terminal. Then the exit.
     let shared2 = shared.clone();
-    std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name(format!("pane-{id}"))
         .spawn(move || {
             let mut reader = reader;
@@ -283,21 +297,32 @@ fn spawn_pane(shared: &Shared, st: &mut State, ws: &str, cwd: Option<&str>, run:
                         let mut st = lock(&shared2);
                         let Some(p) = st.panes.get_mut(&id) else { break };
                         p.ring.push(&buf[..n]);
-                        p.clients.retain_mut(|(_, s)| proto::write_frame(s, proto::OUTPUT, &buf[..n]).is_ok());
+                        p.clients.retain_mut(|(_, s)| {
+                            let ok = proto::write_frame(s, proto::OUTPUT, &buf[..n]).is_ok();
+                            if !ok {
+                                // Ends its connection too (not just our copy), so the terminal
+                                // sees it and attaches again rather than waiting forever.
+                                let _ = s.shutdown(std::net::Shutdown::Both);
+                            }
+                            ok
+                        })
                     }
                 }
             }
             let code = child.wait().map(|s| s.exit_code() as i32).unwrap_or(-1);
             pane_ended(&shared2, id, code);
-        })
-        .map_err(|e| e.to_string())?;
+        });
+    if let Err(e) = spawned {
+        // No thread to reap it: end the shell here.
+        let _ = killer.kill();
+        st.panes.remove(&id);
+        return Err(e.to_string());
+    }
 
-    // A command to run: typed into the shell, which reads it once it's ready.
+    // A command to run: typed into the shell, which reads it once it's ready. It fits in the
+    // pty's input buffer, so this doesn't block while the state lock is held.
     if let Some(run) = run.filter(|r| !r.trim().is_empty()) {
-        let line = format!("{run}\r");
-        if let Some(p) = st.panes.get_mut(&id) {
-            let _ = p.writer.write_all(line.as_bytes()).and_then(|_| p.writer.flush());
-        }
+        let _ = type_into(&writer, format!("{run}\r").as_bytes());
     }
     Ok(id)
 }
@@ -422,6 +447,12 @@ fn control(mut r: BufReader<UnixStream>, mut w: UnixStream, shared: &Shared, sto
 }
 
 fn run(shared: &Shared, req: Request) -> Result<Value, String> {
+    if let Request::Input { pane, text } = &req {
+        // Written outside the state lock: it blocks while the pane's program isn't reading.
+        let w = lock(shared).panes.get(pane).ok_or(format!("no pane {pane}"))?.writer.clone();
+        type_into(&w, text.as_bytes()).map_err(|e| e.to_string())?;
+        return Ok(Value::Null);
+    }
     let mut st = lock(shared);
     let st = &mut *st;
     match req {
@@ -491,6 +522,14 @@ fn run(shared: &Shared, req: Request) -> Result<Value, String> {
             if ids.is_empty() {
                 return Err("a layout needs at least one live pane".into());
             }
+            // A live pane left out would keep running unseen and unsaved: end it with
+            // kill_pane instead.
+            if let Some(id) = st.panes.iter().find(|(id, p)| p.ws == name && !seen.contains(*id)).map(|(id, _)| *id) {
+                let had = st.workspaces.get(&name).is_some_and(|w| layout::pane_ids(w).contains(&id));
+                if had {
+                    return Err(format!("pane {id} is missing from the layout (close it with kill_pane)"));
+                }
+            }
             st.workspaces.insert(name.clone(), workspace);
             save(st, &name);
             Ok(Value::Null)
@@ -559,7 +598,12 @@ fn run(shared: &Shared, req: Request) -> Result<Value, String> {
                 return Err(format!("no workspace \"{name}\""));
             }
             if saved.exists() {
-                std::fs::rename(&saved, paths::saved(&st.dir, &to)).map_err(|e| e.to_string())?;
+                if let Err(e) = std::fs::rename(&saved, paths::saved(&st.dir, &to)) {
+                    if let Some(ws) = live {
+                        st.workspaces.insert(name, ws); // still running under its old name
+                    }
+                    return Err(e.to_string());
+                }
             }
             if let Some(ws) = live {
                 for p in st.panes.values_mut().filter(|p| p.ws == name) {
@@ -580,14 +624,7 @@ fn run(shared: &Shared, req: Request) -> Result<Value, String> {
                 .and_then(procinfo::name);
             Ok(json!(PaneInfo { cwd, program }))
         }
-        Request::Input { pane, text } => {
-            let p = st.panes.get_mut(&pane).ok_or(format!("no pane {pane}"))?;
-            p.writer
-                .write_all(text.as_bytes())
-                .and_then(|_| p.writer.flush())
-                .map_err(|e| e.to_string())?;
-            Ok(Value::Null)
-        }
+        Request::Input { .. } => unreachable!("handled above"),
         Request::Stop => unreachable!("handled by the connection"),
     }
 }

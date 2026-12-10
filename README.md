@@ -278,7 +278,7 @@ On launch, the app:
    - if it's running, the app shows it;
    - if it's saved but not running (after a reboot or `neodexd kill`), the app brings it back;
    - if it doesn't exist, the app creates it with one shell in your home folder.
-3. Starts the approvals listener on 127.0.0.1:47821. If neoDEX Legacy is open, it already holds that port, and requests go there instead.
+3. Starts the approvals listener on 127.0.0.1:47821. If neoDEX Legacy is open, it already holds that port, and requests go there instead. neoDEX tries again every 30 seconds and takes the port once it's free.
 
 To open a particular workspace for one run, without changing which one the window remembers:
 
@@ -392,6 +392,7 @@ Clicking a file opens it in a tab next to the terminal tabs.
 - **Text and code** opens in an editor:
   - code is coloured by its syntax, in the theme's colours (Swift, Rust, Go, Zig, C and C++, JavaScript and TypeScript, Java, Kotlin and C#, Python, Ruby, shell, CSS, SQL, JSON, TOML, YAML and other config files, HTML and XML, and markdown source);
   - ⌘S saves, and an unsaved file shows a dot on its tab;
+  - if another program changed the file since you opened it, ⌘S asks before replacing those changes, and a tab with no edits picks them up when you switch back to it;
   - ⌘F finds;
   - undo and redo work as usual.
 - **Markdown** is shown rendered. **Edit** switches to the source, and **Preview** goes back.
@@ -630,7 +631,7 @@ For half a second after a popup appears, keys are ignored, so a keystroke you we
 
 To turn it on, add a `PermissionRequest` hook to `~/.claude/settings.json` (and to `~/.codex/hooks.json` for Codex) that posts to `http://127.0.0.1:47821/hooks/claude/permission` (or `/hooks/codex/permission`). The exact JSON is in [legacy/docs/integrations.md](legacy/docs/integrations.md#claude-code-and-codex-permission-popup).
 
-Only one neoDEX can listen on port 47821. If neoDEX Legacy is running, it gets the requests.
+Only one neoDEX can listen on port 47821. If neoDEX Legacy is running, it gets the requests. Once it quits, neoDEX picks the port up within 30 seconds.
 
 ## Files it reads and writes
 
