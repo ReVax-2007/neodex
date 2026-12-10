@@ -10,6 +10,8 @@ set -eu
 cd "$(dirname "$0")"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 export PATH="$HOME/.cargo/bin:$PATH" # where rustup puts cargo
+# Keep this Mac's paths (home folder, checkout) out of the binaries' panic messages.
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=."
 cmd="${1:-release}"
 case "$cmd" in
   release|install|run) config=release ;;
@@ -21,6 +23,8 @@ esac
 (cd neodexd && cargo build --release)
 # The app supports macOS 13, so the C code in the core (SQLite, TLS) is built for it too.
 (cd corelib && MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release)
+# SwiftPM doesn't notice when the Rust library it links changes, so always relink.
+rm -f "app/.build/$config/NeoDEX"
 (cd app && swift build -c "$config")
 
 app=build/neoDEX.app
@@ -38,7 +42,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>NeoDEX</string>
   <key>CFBundleIconFile</key><string>neoDEX</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1</string>
+  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleVersion</key><string>0.1.0</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>

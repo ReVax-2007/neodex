@@ -310,7 +310,7 @@ export function createBackend(opts: PreviewOptions) {
         if (args.name === "Broken.conf") throw new Error("not a theme");
         return "background = #1f1f28\nforeground = #dcd7ba\n" + ["#090618","#c34043","#76946a","#c0a36e","#7e9cd8","#957fb8","#6a9589","#c8c093","#727169","#e82424","#98bb6c","#e6c384","#7fb4ca","#938aa9","#7aa89f","#dcd7ba"].map((c, i) => `palette = ${i}=${c}`).join("\n");
       case "about":
-        return { user: "xvoet", host: "Xaviers-MacBook-Pro", os: "macOS 26.5.1 Tahoe (25F80)", kernel: "Darwin 25.5.0",
+        return { user: "neo", host: "neodex-mac", os: "macOS 26.5.1 Tahoe (25F80)", kernel: "Darwin 25.5.0",
           model: "MacBook Pro (Mac17,2)", chip: "Apple M5 · 10 cores (4 Super, 6 Efficiency)", gpu: "Apple M5 · 10 cores · Metal 4",
           memory: "16 GB", displays: ["Color LCD 3024×1964 Retina"], shell: "zsh 5.9", packages: "135 (brew), 5 (cask), 1 (cargo)", version: "0.1.0" };
       case "system_info":

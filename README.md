@@ -56,6 +56,14 @@ The earlier version, a Tauri app with a Svelte UI in a web view, lives on in [`l
 
 ### Quick start: native
 
+With Homebrew (a prebuilt app, nothing to compile):
+
+```bash
+brew install --cask revax-2007/neodex/neodex
+```
+
+Or build it from source:
+
 ```bash
 ./install.sh
 ```
@@ -171,7 +179,31 @@ These are optional:
 
 ## Installing
 
-### One command
+### Homebrew
+
+```bash
+brew install --cask revax-2007/neodex/neodex
+```
+
+This installs the prebuilt app from the latest [GitHub release](https://github.com/ReVax-2007/neodex/releases) into `/Applications/neoDEX.app` and links the `neodexd` command into Homebrew's `bin`. It needs an Apple silicon Mac with macOS 13 or newer; no Xcode, Rust or Zig.
+
+The app is signed ad hoc, not notarized by Apple, so the cask removes macOS's download quarantine flag from it after installing. Without that, Gatekeeper refuses to open it.
+
+To update:
+
+```bash
+brew upgrade --cask neodex
+```
+
+Then stop the old background service once, so the new one starts. This ends all shells (their workspaces stay saved):
+
+```bash
+neodexd stop
+```
+
+The tap lives in [ReVax-2007/homebrew-neodex](https://github.com/ReVax-2007/homebrew-neodex).
+
+### One command (from source)
 
 From the repository root:
 
@@ -720,7 +752,7 @@ build/neoDEX.app/Contents/MacOS/NeoDEX
    build/neoDEX.app/Contents/MacOS/neodexd stop
    ```
 
-2. Delete the app (and `/Applications/neoDEX.app` if you copied it there).
+2. Delete the app (and `/Applications/neoDEX.app` if you copied it there). If you installed it with Homebrew, run `brew uninstall --cask neodex` instead, or `brew uninstall --zap --cask neodex` to also delete the files in step 3.
 3. Optionally, delete `~/Library/Application Support/neoDEX` (saved workspaces and `engine.conf`) and `~/Library/Preferences/com.neodex.native.plist`.
 
 `~/.config/neodex/config.toml` is shared with neoDEX Legacy, so keep it if you use that app.
