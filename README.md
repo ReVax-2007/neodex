@@ -27,7 +27,6 @@ The earlier version, a Tauri app with a Svelte UI in a web view, lives on in [`l
 - [What it does](#what-it-does)
 - [How it fits together](#how-it-fits-together)
 - [Requirements](#requirements)
-- [Building](#building)
 - [Installing](#installing)
 - [Running](#running)
 - [Using it](#using-it)
@@ -53,19 +52,19 @@ The earlier version, a Tauri app with a Svelte UI in a web view, lives on in [`l
 | Installed as | `/Applications/neoDEX.app` | `/Applications/neoDEX Legacy.app` |
 | Bundle id (its settings) | `com.neodex.native` | `dev.neodex.app` |
 | Command-line tool | `neodexd` (workspaces) | `neo` / `neodex` (opens and controls the app) |
-| Needs to build | Xcode, Rust, Zig, Ghostty's source | Xcode Command Line Tools, Rust, Node.js 20.19+ |
+| Needs to build | Xcode, Rust, Zig, Ghostty's source (`install.sh` gets them) | Xcode Command Line Tools, Rust, Node.js 20.19+ |
 
 ### Quick start: native
 
-After [building Ghostty's engine once](#building):
-
 ```bash
-./build.sh install
+./install.sh
 ```
 
 ```bash
 open -a neoDEX
 ```
+
+`install.sh` checks for everything the build needs and asks before installing anything that's missing. See [Installing](#installing).
 
 ### Quick start: legacy
 
@@ -97,7 +96,7 @@ Run these from the repository root.
 |---|---|---|
 | Build | `./build.sh` | `(cd legacy && npm run build:app)` |
 | Build for development | `./build.sh debug` | `(cd legacy && npm run tauri dev)` (runs it with hot reload) |
-| Install to /Applications | `./build.sh install` | `(cd legacy && npm run install:app)` |
+| Install to /Applications | `./install.sh` (first time, or to update), or `./build.sh install` | `(cd legacy && npm run install:app)` |
 | Run the build | `./build.sh run`, or `open build/neoDEX.app` | `open "legacy/src-tauri/target/release/bundle/macos/neoDEX Legacy.app"`, or `neo` |
 | Run the installed app | `open -a neoDEX` | `open -a "neoDEX Legacy"` |
 | Test | `(cd core && cargo test)` and `(cd neodexd && cargo test)` | `(cd legacy && npm test && npm run check)` and `(cd legacy/src-tauri && cargo test --lib)` |
@@ -130,7 +129,7 @@ Shells in the native app survive quitting it. Shells in the legacy app end when 
   - **This Mac:** a neofetch-style summary.
   - **Filesystem:** the focused pane's folder.
 - **A file viewer and editor.** Click a file to open it in a tab:
-  - text opens in an editor, and ⌘S saves;
+  - text opens in an editor with syntax colouring, and ⌘S saves;
   - markdown is shown rendered;
   - images are shown.
 - **A TASKS tab.** This is the whole Get It Done list, with filters, search, tags and Get It Done's keys.
@@ -170,92 +169,91 @@ These are optional:
 - Get It Done, for the Tasks panel and tab. Without it, the panel says it can't find the list.
 - Claude Code, signed in, for the Claude usage panel.
 
-## Building
+## Installing
 
-Run all commands from the repository root unless a step says otherwise.
+### One command
 
-### 1. Get Ghostty's source and Zig
-
-Both go in `vendor/`, which git ignores.
+From the repository root:
 
 ```bash
-mkdir -p vendor && cd vendor
+./install.sh
 ```
+
+It goes through these steps, and asks before installing or downloading anything:
+
+1. **This Mac:** checks it's an Apple silicon Mac with macOS 13 or newer.
+2. **Xcode:** if it's missing, offers to open its App Store page (Xcode can't be installed from a script), then stops until you've installed it. If Xcode hasn't finished its first-launch setup, offers to run it (`sudo xcodebuild -runFirstLaunch`, which asks for your password). If the Metal shader compiler is missing, offers to download it (about 700 MB).
+3. **Rust:** if `cargo` is missing, offers to install it with rustup into `~/.cargo` and `~/.rustup`. Your shell's config files aren't changed; `install.sh` and `build.sh` find cargo there by themselves.
+4. **Ghostty's engine,** the first time only:
+   - offers to download Ghostty 1.4.0's source into `vendor/ghostty` (about 50 MB);
+   - offers to download Zig 0.17.0 into `vendor/zig` (about 55 MB), checking it against the checksum ziglang.org publishes;
+   - builds `GhosttyKit.xcframework`, which takes several minutes.
+5. **neoDEX:** builds it and copies it to `/Applications/neoDEX.app`.
+6. **`neodexd` command:** offers to link it into `~/.local/bin`, so you can manage workspaces from any terminal.
+
+If you say no to something it needs, it stops and says what's missing. Nothing is half-installed; run it again when you're ready.
+
+To answer yes to every question without being asked:
 
 ```bash
-git clone --depth 1 --branch v1.4.0 https://github.com/ghostty-org/ghostty
+./install.sh -y
 ```
 
-Download Zig 0.17.0 for macOS (aarch64) from [ziglang.org/download](https://ziglang.org/download/). Unpack it so the `zig` binary is at `vendor/zig/zig`, then check it from the repository root:
+To update later, pull the changes, quit neoDEX (⌘Q), and run `./install.sh` again. It skips what's already done and only rebuilds neoDEX. Your shells survive the update, because they live in `neodexd`.
+
+A `neodexd` that is already running keeps its old version until it's stopped. After an update that changes `neodexd`, stop it once. This ends all shells (their workspaces stay saved):
 
 ```bash
-vendor/zig/zig version
+/Applications/neoDEX.app/Contents/MacOS/neodexd stop
 ```
 
-It should print `0.17.0`.
+The app is signed ad hoc, not with an Apple Developer ID. On another Mac, Gatekeeper blocks it the first time: right-click the app and choose **Open**.
 
-### 2. Install Xcode's Metal toolchain (once)
+### Building without installing
+
+Once `install.sh` has built Ghostty's engine, `build.sh` builds neoDEX on its own:
+
+| Command | Does |
+|---|---|
+| `./build.sh` | Builds `build/neoDEX.app` |
+| `./build.sh debug` | The same with a debug build of the Swift app, which compiles faster |
+| `./build.sh run` | Builds it and opens it from `build/` |
+| `./build.sh install` | Builds it and copies it to `/Applications/neoDEX.app` (it stops if neoDEX is running from there) |
+
+Each build:
+
+1. builds `neodexd` in release mode;
+2. builds `corelib` for macOS 13;
+3. builds the Swift app;
+4. assembles `build/neoDEX.app`, with `neodexd` inside it, and signs it ad hoc so it runs on this Mac.
+
+Always build with `build.sh`. A plain `swift build` in `app/` fails to link when `corelib` has changed, because `corelib` has to be rebuilt first.
+
+### Doing it by hand
+
+These are the steps `install.sh` runs, if you'd rather run them yourself. Run them from the repository root.
+
+```bash
+git clone --depth 1 --branch v1.4.0 https://github.com/ghostty-org/ghostty vendor/ghostty
+```
+
+Download Zig 0.17.0 for macOS (aarch64) from [ziglang.org/download](https://ziglang.org/download/) and unpack it so the `zig` binary is at `vendor/zig/zig`. Then install Xcode's Metal compiler, if `xcrun metal --version` fails:
 
 ```bash
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -downloadComponent MetalToolchain
 ```
 
-### 3. Build Ghostty's engine
-
-This makes `GhosttyKit.xcframework`. It takes several minutes the first time, and you only need to do it again when Ghostty's version changes.
+Build Ghostty's engine:
 
 ```bash
-cd vendor/ghostty
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer PATH=../zig:$PATH \
-  zig build -Demit-xcframework=true -Demit-macos-app=false -Dxcframework-target=native -Doptimize=ReleaseFast
+cd vendor/ghostty && DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer PATH="$PWD/../zig:$PATH" zig build -Demit-xcframework=true -Demit-macos-app=false -Dxcframework-target=native -Doptimize=ReleaseFast
 ```
 
-When it's done, `vendor/ghostty/macos/GhosttyKit.xcframework` exists.
-
-### 4. Build neoDEX
-
-```bash
-./build.sh
-```
-
-`build.sh` does four things:
-
-1. It builds `neodexd` in release mode.
-2. It builds `corelib` for macOS 13.
-3. It builds the Swift app.
-4. It assembles `build/neoDEX.app`, with `neodexd` inside it, and signs it ad hoc so it runs on this Mac.
-
-`./build.sh debug` builds the Swift part in debug mode. It compiles faster, which is what you want while working on the app.
-
-Always build with `build.sh`. A plain `swift build` in `app/` fails to link when `corelib` has changed, because `corelib` has to be rebuilt first.
-
-## Installing
-
-The build is a normal app bundle, so you can run it where it is (`./build.sh run`) or install it in Applications:
+Then build and install neoDEX:
 
 ```bash
 ./build.sh install
 ```
-
-This builds the app and copies it to `/Applications/neoDEX.app`, replacing what's there (including an old Tauri build of neoDEX). If neoDEX is running from Applications, it stops and asks you to quit it (⌘Q) first.
-
-To update, pull the changes and run `./build.sh install` again. Your shells survive the update, because they live in `neodexd`.
-
-A `neodexd` that is already running keeps its old version until it's stopped. After an update that changes `neodexd`, stop it once. This ends all shells (their workspaces stay saved):
-
-```bash
-build/neoDEX.app/Contents/MacOS/neodexd stop
-```
-
-The app is signed ad hoc, not with an Apple Developer ID. On another Mac, Gatekeeper blocks it the first time: right-click the app and choose **Open**.
-
-To use the `neodexd` command from any terminal, link it onto your `PATH` (this assumes `~/.local/bin` is on it):
-
-```bash
-ln -sf "$PWD/build/neoDEX.app/Contents/MacOS/neodexd" ~/.local/bin/neodexd
-```
-
-If you installed to Applications, link `/Applications/neoDEX.app/Contents/MacOS/neodexd` instead.
 
 ## Running
 
@@ -392,13 +390,14 @@ It follows the focused pane: when you `cd` in the shell, the panel moves with yo
 Clicking a file opens it in a tab next to the terminal tabs.
 
 - **Text and code** opens in an editor:
+  - code is coloured by its syntax, in the theme's colours (Swift, Rust, Go, Zig, C and C++, JavaScript and TypeScript, Java, Kotlin and C#, Python, Ruby, shell, CSS, SQL, JSON, TOML, YAML and other config files, HTML and XML, and markdown source);
   - ⌘S saves, and an unsaved file shows a dot on its tab;
   - ⌘F finds;
   - undo and redo work as usual.
 - **Markdown** is shown rendered. **Edit** switches to the source, and **Preview** goes back.
 - **Images** are shown.
 
-Text files over 5 MB and other files over 40 MB aren't opened. Closing a tab with unsaved changes (⌘W or its **×**) asks whether to save, and quitting asks too. Click a terminal tab to go back to the terminal.
+Text files over 5 MB and other files over 40 MB aren't opened, and text over about 1 MB opens without colouring, so typing stays quick. Closing a tab with unsaved changes (⌘W or its **×**) asks whether to save, and quitting asks too. Click a terminal tab to go back to the terminal.
 
 ### Right column
 
@@ -667,14 +666,14 @@ The approvals listener only accepts connections from your own Mac.
 
 ## Troubleshooting
 
-**`Build GhosttyKit first (README.md)`**
-`build.sh` can't find `vendor/ghostty/macos/GhosttyKit.xcframework`. Do steps 1–3 of [Building](#building).
+**`Ghostty's engine isn't built yet`**
+`build.sh` can't find `vendor/ghostty/macos/GhosttyKit.xcframework`. Run `./install.sh`, which builds it.
 
 **`xcode-select: error: tool 'xcodebuild' requires Xcode`**
-Your active developer folder is the Command Line Tools. Put `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` in front of the command, as the steps above do. `build.sh` already does this.
+Your active developer folder is the Command Line Tools. `install.sh` and `build.sh` already use Xcode's folder; for your own commands, put `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` in front.
 
 **Ghostty's build fails with Zig errors**
-Check that `vendor/zig/zig version` prints `0.17.0`, and that the Metal toolchain is installed (step 2).
+Check that `vendor/zig/zig version` prints `0.17.0`, and that `xcrun metal --version` works (`install.sh` offers to download the Metal compiler).
 
 **Linker errors about `neodex_…` symbols**
 Run `./build.sh`, not `swift build`, so `corelib` is rebuilt first.
@@ -818,7 +817,6 @@ The legacy app's logic lives in `core/` where possible. To use a piece of it her
 
 - The legacy app's keybindings table and profiles.
 - The Finder service, "default terminal" and notifications.
-- Syntax colouring in the editor.
 - Moving or resizing floating panes with the mouse.
 - Several windows.
 

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Build, install or run native neoDEX. Needs GhosttyKit built first (see README.md).
+# Build, install or run neoDEX. Needs Ghostty's engine built first: ./install.sh does
+# that (and everything else) in one step.
 #
 #   ./build.sh            build build/neoDEX.app (release)
 #   ./build.sh debug      build it with a debug build of the Swift app (faster to compile)
@@ -8,6 +9,7 @@
 set -eu
 cd "$(dirname "$0")"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+export PATH="$HOME/.cargo/bin:$PATH" # where rustup puts cargo
 cmd="${1:-release}"
 case "$cmd" in
   release|install|run) config=release ;;
@@ -15,7 +17,7 @@ case "$cmd" in
   *) echo "usage: ./build.sh [release|debug|install|run]"; exit 2 ;;
 esac
 
-[ -d vendor/ghostty/macos/GhosttyKit.xcframework ] || { echo "Build GhosttyKit first (README.md)"; exit 1; }
+[ -d vendor/ghostty/macos/GhosttyKit.xcframework ] || { echo "Ghostty's engine isn't built yet. Run ./install.sh, which builds it."; exit 1; }
 (cd neodexd && cargo build --release)
 # The app supports macOS 13, so the C code in the core (SQLite, TLS) is built for it too.
 (cd corelib && MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release)
@@ -49,7 +51,7 @@ case "$cmd" in
   install)
     dest=/Applications/neoDEX.app
     if pgrep -f "^$dest/Contents/MacOS/" >/dev/null; then
-      echo "neoDEX is running from $dest. Quit it (⌘Q) and run ./build.sh install again."
+      echo "neoDEX is running from $dest. Quit it (⌘Q) and run this command again."
       exit 1
     fi
     if [ "$(defaults read "$dest/Contents/Info" CFBundleIdentifier 2>/dev/null)" = dev.neodex.app ]; then

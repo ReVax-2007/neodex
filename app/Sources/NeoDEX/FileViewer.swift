@@ -40,6 +40,11 @@ final class FileDoc: NSObject, ObservableObject, NSTextViewDelegate {
     }
     /// The text as last read or saved.
     private var saved = ""
+    /// Syntax colouring for this kind of file, if there is one.
+    private let syntax: Syntax?
+    private let font: NSFont
+    private var palette: Palette
+    private var recolour: DispatchWorkItem?
 
     /// Kept for the doc's life, so undo history and scroll survive switching tabs.
     let scroll: NSScrollView
@@ -47,6 +52,9 @@ final class FileDoc: NSObject, ObservableObject, NSTextViewDelegate {
 
     init(path: String, palette p: Palette, font: NSFont) {
         self.path = path
+        syntax = Syntax.forFile(path)
+        self.font = font
+        palette = p
         scroll = NSTextView.scrollableTextView()
         textView = scroll.documentView as! NSTextView
         super.init()
@@ -79,9 +87,17 @@ final class FileDoc: NSObject, ObservableObject, NSTextViewDelegate {
     }
 
     func apply(_ p: Palette) {
+        palette = p
         textView.textColor = NSColor(p.text)
         textView.insertionPointColor = NSColor(p.accent)
         textView.selectedTextAttributes = [.backgroundColor: NSColor(p.accent).withAlphaComponent(0.3)]
+        colour()
+    }
+
+    /// Colour the text by its syntax (big files stay plain, so typing stays quick).
+    private func colour() {
+        guard let syntax, let storage = textView.textStorage, storage.length <= Syntax.maxLength else { return }
+        syntax.apply(to: storage, font: font, palette: palette)
     }
 
     private func load() {
@@ -114,6 +130,7 @@ final class FileDoc: NSObject, ObservableObject, NSTextViewDelegate {
                     textView.string = loaded.1
                     // Compare against the text view's own copy, so a fresh file never shows as modified.
                     saved = textView.string
+                    colour()
                     preview = isMarkdown
                 }
                 note = loaded.2
@@ -125,6 +142,11 @@ final class FileDoc: NSObject, ObservableObject, NSTextViewDelegate {
 
     func textDidChange(_ notification: Notification) {
         dirty = textView.string != saved
+        // Colour again once typing pauses.
+        recolour?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.colour() }
+        recolour = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
     /// True when the file ends up with no unsaved edits.
