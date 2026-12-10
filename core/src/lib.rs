@@ -2,6 +2,7 @@
 //! (through `native/corelib`'s C interface).
 
 pub mod about;
+pub mod approvals;
 pub mod claude;
 pub mod commands;
 pub mod fs;

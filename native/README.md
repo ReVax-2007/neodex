@@ -74,6 +74,7 @@ The window is laid out like neoDEX: header with the theme menu, the System panel
 In the app:
 
 - ⌘T new tab, ⌘D split right, ⇧⌘D split down, ⌥⌘F new floating pane, ⇧⌘F show or hide floating panes, ⌘[ and ⌘] move between panes. These are Ghostty's keybindings (and its copy, paste, font size and the rest), handled by neoDEX.
+- Claude Code and Codex permission requests (their `PermissionRequest` hook, see docs/integrations.md) pop up over the window: Esc denies, ⌘↩ allows. If the Tauri neoDEX is running it holds the port, and the requests go there.
 - ⇧⌘P opens the command palette: actions, tabs, themes, saved commands and folders by name.
 - ⌘1–⌘9 pick a tab, ⌘B hides or shows the panels, ⌃⌘F toggles full screen.
 - ⌘W closes a pane and ends its shell, asking first if a program is running in it. A tab's × does the same for the whole tab.
@@ -85,7 +86,7 @@ In the app:
 2. **libghostty build** (done): Ghostty 1.4.0 built as `GhosttyKit.xcframework`.
 3. **App shell** (done): AppKit windows, each pane a libghostty surface running `neodexd attach-pane`.
 4. **Tabs, splits, floating panes** (done) from `neodexd` workspaces, changed with Ghostty's keybindings. Still to come: a session manager window (switch, rename, resurrect, forget), and saving divider drags.
-5. **Panels** in SwiftUI over the shared Rust core. Done: theme, layout, System panel, the right column, Files, command palette. Still to come: approvals popup, the in-app file viewer (files open in their default app for now), the TASKS tab.
+5. **Panels** in SwiftUI over the shared Rust core. Done: theme, layout, System panel, the right column, Files, command palette, approvals popup. Still to come: the in-app file viewer (files open in their default app for now), the TASKS tab.
 6. **Parity** with the Tauri app (keybindings, profiles, Finder service, notifications), then switch.
 
 ## Limits now

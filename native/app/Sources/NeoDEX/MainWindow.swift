@@ -29,6 +29,7 @@ struct RootView: View {
     @EnvironmentObject var ui: UIModel
     let terminal: TerminalContainer
     let side: SideModels
+    let approvals: ApprovalsModel
 
     var body: some View {
         let p = ui.palette
@@ -59,6 +60,7 @@ struct RootView: View {
         .overlay {
             if let items = ui.paletteItems { CommandPalette(items: items) }
         }
+        .overlay { ApprovalPopup(approvals: approvals) }
         .background(DotGrid())
         .background(p.bg)
         .ignoresSafeArea()
@@ -209,7 +211,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
     let window: NSWindow
     let terminal = TerminalContainer()
 
-    init(ui: UIModel, stats: StatsModel, side: SideModels, places: Places) {
+    init(ui: UIModel, stats: StatsModel, side: SideModels, places: Places, approvals: ApprovalsModel) {
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -220,7 +222,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.minSize = NSSize(width: 720, height: 420)
-        window.contentView = NSHostingView(rootView: RootView(terminal: terminal, side: side).environmentObject(ui).environmentObject(stats).environmentObject(places))
+        window.contentView = NSHostingView(rootView: RootView(terminal: terminal, side: side, approvals: approvals).environmentObject(ui).environmentObject(stats).environmentObject(places))
         window.delegate = self
         applyTheme(ui.theme, opacity: ui.config.backgroundOpacity ?? 1)
         window.center()

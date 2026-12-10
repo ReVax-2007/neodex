@@ -37,4 +37,9 @@ char *neodex_task_update(int32_t id, const char *title, const char *body, const 
 char *neodex_task_set_completed(int32_t id, bool completed);
 char *neodex_tasks_stamp(void);
 
+// Agent permission hooks on 127.0.0.1:47821. cb gets {"request": {...}} or {"closed": id}
+// on a background thread; the string is valid only during the call.
+char *neodex_approvals_start(void (*cb)(const char *json, void *ctx), void *ctx);
+char *neodex_approvals_respond(uint64_t id, bool allow);
+
 void neodex_string_free(char *p);

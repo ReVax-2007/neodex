@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     let name = ProcessInfo.processInfo.environment["NEODEX_WORKSPACE"] ?? "main"
     let ui = UIModel()
     let places = Places()
+    let approvals = ApprovalsModel()
     private var side: SideModels!
     private(set) var stats: StatsModel!
     private var daemon: Daemon!
@@ -28,7 +29,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         }
         stats = StatsModel()
         side = SideModels(ui)
-        main = MainWindow(ui: ui, stats: stats, side: side, places: places)
+        main = MainWindow(ui: ui, stats: stats, side: side, places: places, approvals: approvals)
+        approvals.start()
+        // The popup owns Esc and ⌘↩ while it's up, whichever view has the keyboard.
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            self?.approvals.handle(e) == true ? nil : e
+        }
         ui.selectTab = { [weak self] i in self?.selectTab(i) }
         ui.newTab = { [weak self] in self?.newTab(from: nil) }
         ui.newTabIn = { [weak self] dir in self?.newTab(in: dir) }

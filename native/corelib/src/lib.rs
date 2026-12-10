@@ -4,6 +4,7 @@
 use std::ffi::{c_char, CStr, CString};
 
 use neodex_core::stats::{self, Sampler};
+use neodex_core::approvals::{Approvals, Event};
 use neodex_core::{about, claude, commands, fs, net, tasks};
 use serde::Serialize;
 
@@ -201,6 +202,54 @@ pub extern "C" fn neodex_tasks_stamp() -> *mut c_char {
         t.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as u64)
     });
     json(&ms)
+}
+
+// Agent permission requests: one server per process.
+
+static APPROVALS: std::sync::OnceLock<std::sync::Arc<Approvals>> = std::sync::OnceLock::new();
+
+/// A pointer the callback gets back unchanged; the caller keeps it alive for the process.
+struct Ctx(*mut std::ffi::c_void);
+// SAFETY: neodex_approvals_start's contract: ctx is usable from any thread.
+unsafe impl Send for Ctx {}
+unsafe impl Sync for Ctx {}
+
+/// Starts listening for agents' permission hooks. `cb` gets {"request": {...}} or
+/// {"closed": id} on a background thread; the string is only valid during the call.
+/// Answers {"ok": null} or {"error": "..."} (port taken, already started).
+#[no_mangle]
+pub extern "C" fn neodex_approvals_start(
+    cb: extern "C" fn(*const c_char, *mut std::ffi::c_void),
+    ctx: *mut std::ffi::c_void,
+) -> *mut c_char {
+    let approvals = std::sync::Arc::new(Approvals::default());
+    if APPROVALS.set(approvals.clone()).is_err() {
+        return result::<()>(Err("already started".into()));
+    }
+    let ctx = Ctx(ctx);
+    let started = approvals.serve(
+        move |e| {
+            let v = match e {
+                Event::Request(r) => serde_json::json!({ "request": r }),
+                Event::Closed(id) => serde_json::json!({ "closed": id }),
+            };
+            if let Ok(c) = CString::new(v.to_string()) {
+                let ctx = &ctx;
+                cb(c.as_ptr(), ctx.0);
+            }
+        },
+        None,
+    );
+    result(started)
+}
+
+/// Allow or deny request `id`: {"ok": null} or {"error": "..."}.
+#[no_mangle]
+pub extern "C" fn neodex_approvals_respond(id: u64, allow: bool) -> *mut c_char {
+    match APPROVALS.get() {
+        Some(a) => result(a.respond(id, allow)),
+        None => result::<()>(Err("not started".into())),
+    }
 }
 
 /// # Safety
