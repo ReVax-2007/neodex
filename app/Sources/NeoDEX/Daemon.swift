@@ -43,6 +43,13 @@ final class Daemon {
 
     deinit { if fd >= 0 { close(fd) } }
 
+    /// After a timeout the stream may be mid-message: the next request connects afresh.
+    private func dropConnection() {
+        if fd >= 0 { close(fd) }
+        fd = -1
+        buffer.removeAll()
+    }
+
     private func connect() -> Bool {
         let s = socket(AF_UNIX, SOCK_STREAM, 0)
         guard s >= 0 else { return false }
@@ -62,6 +69,10 @@ final class Daemon {
         // A daemon that went away is an error to report, not a SIGPIPE that kills the app.
         var on: Int32 = 1
         setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        // Calls run on the main thread: a daemon that stops answering mustn't hang the app.
+        var wait = timeval(tv_sec: 5, tv_usec: 0)
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
         if fd >= 0 { close(fd) }
         fd = s
         buffer.removeAll()
@@ -76,6 +87,7 @@ final class Daemon {
             while off < raw.count {
                 let n = write(fd, raw.baseAddress! + off, raw.count - off)
                 if n < 0, errno == EINTR { continue }
+                if n < 0, errno == EAGAIN { dropConnection(); throw DaemonError(description: Self.slow) }
                 if n <= 0 { throw DaemonError(description: Self.gone) }
                 off += n
             }
@@ -96,6 +108,11 @@ final class Daemon {
             var chunk = [UInt8](repeating: 0, count: 65536)
             let n = read(fd, &chunk, chunk.count)
             if n < 0, errno == EINTR { continue }
+            if n < 0, errno == EAGAIN {
+                // Its answer may still come and would be taken for the next one's.
+                dropConnection()
+                throw DaemonError(description: Self.slow)
+            }
             if n <= 0 { throw DaemonError(description: Self.gone) }
             buffer.append(contentsOf: chunk[0..<n])
         }
@@ -119,6 +136,7 @@ final class Daemon {
         }
     }
     static let gone = "neodexd went away"
+    static let slow = "neodexd isn't answering"
 
     /// The workspace isn't running: the daemon says so, or the daemon itself is gone (even
     /// after connecting again), which ended its shells. Other errors are passing.

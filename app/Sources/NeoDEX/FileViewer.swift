@@ -156,7 +156,9 @@ final class FileDoc: NSObject, ObservableObject, NSTextViewDelegate {
     }
 
     func textDidChange(_ notification: Notification) {
-        dirty = textView.string != saved
+        // Lengths first: a full compare of a big file on every key costs.
+        let text = textView.string
+        dirty = (text as NSString).length != (saved as NSString).length || text != saved
         // Colour again once typing pauses.
         recolour?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.colour() }
