@@ -108,7 +108,7 @@ struct CommandPalette: View {
 enum PaletteKey { case up, down, enter, escape }
 
 /// The palette's text field: AppKit, so arrow keys, Return and Escape reach it on macOS 13.
-private struct PaletteField: NSViewRepresentable {
+struct PaletteField: NSViewRepresentable {
     @Binding var text: String
     let placeholder: String
     let textColor: NSColor

@@ -86,7 +86,7 @@ In the app:
 1. **`neodexd`** (done): sessions, attach, replay, workspaces, layouts, saving and resurrecting.
 2. **libghostty build** (done): Ghostty 1.4.0 built as `GhosttyKit.xcframework`.
 3. **App shell** (done): AppKit windows, each pane a libghostty surface running `neodexd attach-pane`.
-4. **Tabs, splits, floating panes** (done) from `neodexd` workspaces, changed with Ghostty's keybindings. Still to come: a session manager window (switch, rename, resurrect, forget), and saving divider drags.
+4. **Tabs, splits, floating panes** (done) from `neodexd` workspaces, changed with Ghostty's keybindings. The session manager (⇧⌘S, or SESSION in the header) lists live and saved workspaces: switch this window to one (its shells keep running), start a new one by typing its name, rename, end a workspace's shells (it stays saved), or forget a saved one. The window reopens the last workspace it showed; `NEODEX_WORKSPACE` overrides that for one run. Still to come: saving divider drags.
 5. **Panels** in SwiftUI over the shared Rust core. Done: theme, layout, System panel, the right column, Files, command palette, approvals popup, file viewer, TASKS tab.
 6. **Parity** with the Tauri app (keybindings, profiles, Finder service, notifications), then switch.
 

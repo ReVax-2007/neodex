@@ -48,6 +48,10 @@ final class UIModel: ObservableObject {
     var openPalette: () -> Void = {}
     var closePalette: () -> Void = {}
 
+    /// The neodexd workspace this window shows.
+    @Published var workspace = ""
+    var openSessions: () -> Void = {}
+
     /// Set by the app: a new tab with its shell in `dir`.
     var newTabIn: (String) -> Void = { _ in }
 

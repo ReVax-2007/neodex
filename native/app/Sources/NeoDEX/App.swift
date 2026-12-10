@@ -9,7 +9,15 @@ import GhosttyKit
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     /// The workspace this app shows ($NEODEX_WORKSPACE, else "main").
-    let name = ProcessInfo.processInfo.environment["NEODEX_WORKSPACE"] ?? "main"
+    /// NEODEX_WORKSPACE picks it for one run; otherwise the last one switched to.
+    private static let pinnedWorkspace = ProcessInfo.processInfo.environment["NEODEX_WORKSPACE"]
+    private(set) var name = pinnedWorkspace ?? UserDefaults.standard.string(forKey: "workspace") ?? "main" {
+        didSet {
+            ui.workspace = name
+            if Self.pinnedWorkspace == nil { UserDefaults.standard.set(name, forKey: "workspace") }
+        }
+    }
+    let sessions = SessionsModel()
     let ui = UIModel()
     let places = Places()
     let approvals = ApprovalsModel()
@@ -34,7 +42,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         stats = StatsModel()
         side = SideModels(ui)
         tasksPage = TasksPage(model: side.tasks)
-        main = MainWindow(ui: ui, stats: stats, side: side, places: places, approvals: approvals, files: files, tasks: tasksPage)
+        main = MainWindow(ui: ui, stats: stats, side: side, places: places, approvals: approvals, files: files, tasks: tasksPage, sessions: sessions)
+        ui.workspace = name
+        wireSessions()
         // A file tab takes the keyboard from the terminal it covers; closing it gives it back.
         // The TASKS tab takes it too, for Get It Done's keys.
         files.$active.combineLatest(files.$tasksShown).map { $0 != nil || $1 }.removeDuplicates().dropFirst().sink { [weak self] covered in
@@ -63,12 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         }
         do {
             daemon = try Daemon()
-            let known = try daemon.list().first { $0.name == name }
-            switch known {
-            case .some(let s) where s.live: ws = try daemon.get(name)
-            case .some: ws = try daemon.resurrect(name)
-            case .none: ws = try daemon.create(name, cwd: NSHomeDirectory())
-            }
+            ws = try openWorkspace(name)
             main.window.makeKeyAndOrderFront(nil)
             render()
         } catch {
@@ -109,6 +114,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     private var accent: NSColor {
         let a = RGB(ui.theme.accent)
         return NSColor(srgbRed: a.r / 255, green: a.g / 255, blue: a.b / 255, alpha: 1)
+    }
+
+    // MARK: Sessions
+
+    /// Live: attach; saved: start its shells again; unknown: a new one in the home folder.
+    private func openWorkspace(_ n: String) throws -> Workspace {
+        switch try daemon.list().first(where: { $0.name == n }) {
+        case .some(let s) where s.live: return try daemon.get(n)
+        case .some: return try daemon.resurrect(n)
+        case .none: return try daemon.create(n, cwd: NSHomeDirectory())
+        }
+    }
+
+    /// Show another workspace in this window. This one's shells keep running.
+    private func switchWorkspace(_ n: String) -> String? {
+        guard n != name else { return nil }
+        let next: Workspace
+        do { next = try openWorkspace(n) } catch { return "\(error)" }
+        for v in panes.values { v.free() }
+        panes = [:]
+        tabs = []
+        lastFocused = nil
+        files.showTerminal()
+        name = n
+        ws = next
+        render()
+        return nil
+    }
+
+    private func wireSessions() {
+        let attempt: (() throws -> Void) -> String? = { f in
+            do { try f(); return nil } catch { return "\(error)" }
+        }
+        sessions.load = { [unowned self] in (name, try daemon.list()) }
+        sessions.switchTo = { [unowned self] n in switchWorkspace(n) }
+        sessions.rename = { [unowned self] from, to in
+            attempt { try daemon.rename(from, to: to) } ?? { if from == name { name = to }; return nil }()
+        }
+        sessions.kill = { [unowned self] n in attempt { try daemon.kill(n) } }
+        sessions.forget = { [unowned self] n in attempt { try daemon.forget(n) } }
+        sessions.closed = { [unowned self] in focusForActiveTab(showingFile: files.active != nil || files.tasksShown) }
+        ui.openSessions = { [unowned self] in showSessions(nil) }
+    }
+
+    @objc func showSessions(_ sender: Any?) {
+        if sessions.list == nil { sessions.open() } else { sessions.close() }
     }
 
     // MARK: Showing the workspace
@@ -415,6 +466,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             PaletteItem(label: ui.terminalOnly ? "Show panels" : "Terminal only (hide panels)", hint: "⌘B") { [weak self] in self?.ui.terminalOnly.toggle() },
             PaletteItem(label: "Toggle fullscreen", hint: "⌃⌘F") { [weak self] in self?.toggleFullScreen() },
             PaletteItem(label: "Show tasks") { [weak self] in self?.files.tasksShown = true },
+            PaletteItem(label: "Sessions: switch, new, rename", hint: "⇧⌘S") { [weak self] in self?.showSessions(nil) },
         ]
         list += ui.tabs.enumerated().map { i, t in
             PaletteItem(label: "Go to tab \(i + 1): \(t.title)", hint: i < 9 ? "⌘\(i + 1)" : nil) { [weak self] in self?.selectTab(i) }
@@ -505,6 +557,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         ])
         menu("View", [
             item("Command Palette…", #selector(togglePalette), "p", [.command, .shift]),
+            item("Sessions…", #selector(showSessions(_:)), "s", [.command, .shift]),
             item("Terminal Only", #selector(toggleTerminalOnly(_:)), "b"),
             item("Enter Full Screen", #selector(toggleFullScreen), "f", [.command, .control]),
             .separator(),

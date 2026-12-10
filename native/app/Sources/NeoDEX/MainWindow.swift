@@ -27,6 +27,7 @@ struct TerminalHost: NSViewRepresentable {
 
 struct RootView: View {
     @EnvironmentObject var ui: UIModel
+    @EnvironmentObject var sessions: SessionsModel
     @EnvironmentObject var files: OpenFiles
     @EnvironmentObject var tasks: TasksPage
     let terminal: TerminalContainer
@@ -71,6 +72,9 @@ struct RootView: View {
         }
         .overlay {
             if let items = ui.paletteItems { CommandPalette(items: items) }
+        }
+        .overlay {
+            if let list = sessions.list { SessionManager(model: sessions, list: list) }
         }
         .overlay { ApprovalPopup(approvals: approvals) }
         .background(DotGrid())
@@ -123,6 +127,17 @@ struct Header: View {
                 .padding(.horizontal, 8).padding(.vertical, 2)
                 .overlay(Rectangle().stroke(p.warn, lineWidth: 1))
             }
+            Button { ui.openSessions() } label: {
+                HStack(spacing: 6) {
+                    Text("SESSION").font(Type.ui(Type.label)).tracking(1.4).foregroundColor(p.muted)
+                    Text(ui.workspace).font(Type.mono(Type.meta)).foregroundColor(p.accent).lineLimit(1)
+                }
+                .padding(.horizontal, 8).padding(.vertical, 2)
+                .overlay(Rectangle().stroke(p.lineHi, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .help("Switch, start or rename sessions (⇧⌘S)")
+            .accessibilityLabel("Session \(ui.workspace). Open the session manager")
             Button { ui.terminalOnly.toggle() } label: {
                 Text(ui.terminalOnly ? "SHOW PANELS" : "TERMINAL ONLY")
                     .font(Type.ui(Type.label)).tracking(1.4)
@@ -227,7 +242,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
     let window: NSWindow
     let terminal = TerminalContainer()
 
-    init(ui: UIModel, stats: StatsModel, side: SideModels, places: Places, approvals: ApprovalsModel, files: OpenFiles, tasks: TasksPage) {
+    init(ui: UIModel, stats: StatsModel, side: SideModels, places: Places, approvals: ApprovalsModel, files: OpenFiles, tasks: TasksPage, sessions: SessionsModel) {
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -238,7 +253,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.minSize = NSSize(width: 720, height: 420)
-        window.contentView = NSHostingView(rootView: RootView(terminal: terminal, side: side, approvals: approvals).environmentObject(ui).environmentObject(stats).environmentObject(places).environmentObject(files).environmentObject(tasks))
+        window.contentView = NSHostingView(rootView: RootView(terminal: terminal, side: side, approvals: approvals).environmentObject(ui).environmentObject(stats).environmentObject(places).environmentObject(files).environmentObject(tasks).environmentObject(sessions))
         window.delegate = self
         applyTheme(ui.theme, opacity: ui.config.backgroundOpacity ?? 1)
         window.center()
