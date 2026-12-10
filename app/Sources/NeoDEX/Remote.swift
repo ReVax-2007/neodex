@@ -27,8 +27,10 @@ enum SSHHosts {
         guard visited.insert(path).inserted, visited.count < 32,
               let text = try? String(contentsOfFile: path, encoding: .utf8) else { return }
         for raw in text.split(whereSeparator: \.isNewline) {
-            let words = raw.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "=" }).map(String.init)
-            guard let key = words.first?.lowercased(), !key.hasPrefix("#") else { continue }
+            // A # starts a comment, at the start of a line or after the values.
+            let line = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
+            let words = line.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "=" }).map(String.init)
+            guard let key = words.first?.lowercased() else { continue }
             if key == "host" {
                 hosts += words.dropFirst().filter { !$0.contains(where: { "*?!".contains($0) }) }
             } else if key == "include" {

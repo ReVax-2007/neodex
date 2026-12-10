@@ -7,6 +7,8 @@ import SwiftUI
 struct PaletteItem {
     let label: String
     var hint: String?
+    /// The heading it's listed under when nothing is typed ("SSH", "Forms"…).
+    var group = ""
     let run: () -> Void
 }
 
@@ -24,7 +26,7 @@ enum PaletteSearch {
         return 1000 - gaps + (label.lowercased().hasPrefix(query) ? 500 : 0)
     }
 
-    static func top(_ items: [PaletteItem], _ q: String, limit: Int = 12) -> [PaletteItem] {
+    static func top(_ items: [PaletteItem], _ q: String, limit: Int = 60) -> [PaletteItem] {
         items.map { ($0, score($0.label, q)) }
             .filter { $0.1 > 0 }
             .enumerated()
@@ -40,7 +42,11 @@ struct CommandPalette: View {
     @State private var query = ""
     @State private var index = 0
 
-    private var shown: [PaletteItem] { PaletteSearch.top(items, query.trimmingCharacters(in: .whitespaces)) }
+    private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+    /// Everything, in its groups, until you type; then the best matches.
+    private var shown: [PaletteItem] {
+        searching ? PaletteSearch.top(items, query.trimmingCharacters(in: .whitespaces)) : items
+    }
 
     var body: some View {
         let p = ui.palette
@@ -50,7 +56,7 @@ struct CommandPalette: View {
                 .contentShape(Rectangle())
                 .onTapGesture { ui.closePalette() }
             VStack(spacing: 0) {
-                PaletteField(text: $query, placeholder: "Type a command, tab, theme or folder",
+                PaletteField(text: $query, placeholder: "Search actions, SSH hosts, forms, tabs, themes, folders",
                              textColor: NSColor(p.text), placeholderColor: NSColor(p.muted)) { key in
                     switch key {
                     case .down: index = list.isEmpty ? 0 : (index + 1) % list.count
@@ -62,30 +68,47 @@ struct CommandPalette: View {
                 .frame(height: 22)
                 .padding(.horizontal, 12).padding(.vertical, 10)
                 .overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) }
-                VStack(spacing: 0) {
-                    ForEach(Array(list.enumerated()), id: \.offset) { i, it in
-                        Button { choose(it) } label: {
-                            HStack(spacing: 12) {
-                                Text(it.label).lineLimit(1).truncationMode(.tail)
-                                Spacer(minLength: 0)
-                                if let h = it.hint { Text(h).font(Type.mono(Type.meta)).foregroundColor(p.muted).lineLimit(1) }
+                ScrollViewReader { scroller in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(list.enumerated()), id: \.offset) { i, it in
+                                if !searching, !it.group.isEmpty, i == 0 || list[i - 1].group != it.group {
+                                    Text(it.group.uppercased())
+                                        .font(Type.ui(Type.label)).tracking(1.2).foregroundColor(p.muted)
+                                        .padding(.horizontal, 12).padding(.top, i == 0 ? 4 : 10).padding(.bottom, 3)
+                                        .accessibilityAddTraits(.isHeader)
+                                }
+                                Button { choose(it) } label: {
+                                    HStack(spacing: 12) {
+                                        Text(it.label).lineLimit(1).truncationMode(.tail).layoutPriority(1)
+                                        Spacer(minLength: 0)
+                                        if let h = it.hint { Text(h).font(Type.mono(Type.meta)).foregroundColor(p.muted).lineLimit(1) }
+                                        if searching, it.hint == nil, !it.group.isEmpty {
+                                            Text(it.group).font(Type.ui(Type.meta)).foregroundColor(p.muted).lineLimit(1)
+                                        }
+                                    }
+                                    .font(Type.ui(Type.body))
+                                    .foregroundColor(i == index ? p.accent : p.text)
+                                    .padding(.horizontal, 12).padding(.vertical, 6)
+                                    .background(i == index ? p.accentFaint : .clear)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .id(i)
+                                .onHover { if $0 { index = i } }
+                                .accessibilityAddTraits(i == index ? .isSelected : [])
                             }
-                            .font(Type.ui(Type.body))
-                            .foregroundColor(i == index ? p.accent : p.text)
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(i == index ? p.accentFaint : .clear)
-                            .contentShape(Rectangle())
+                            if list.isEmpty {
+                                Text("No matching command.").font(Type.ui(Type.body)).foregroundColor(p.muted)
+                                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 8)
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .onHover { if $0 { index = i } }
-                        .accessibilityAddTraits(i == index ? .isSelected : [])
+                        .padding(.vertical, 4)
                     }
-                    if list.isEmpty {
-                        Text("No matching command.").font(Type.ui(Type.body)).foregroundColor(p.muted)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 8)
-                    }
+                    .frame(maxHeight: 460)
+                    .fixedSize(horizontal: false, vertical: list.count < 14)
+                    .onChange(of: index) { i in scroller.scrollTo(i) }
                 }
-                .padding(.vertical, 4)
             }
             .frame(width: 560)
             .background(p.bg)

@@ -381,9 +381,10 @@ Terminal keys are Ghostty's keybindings, handled by neoDEX. Ghostty's other bind
 
 ### Command palette (⇧⌘P)
 
-Type to filter, use ↑ ↓ to choose, ↩ to run and esc to close. The palette lists:
+With nothing typed, the palette shows everything under headings (Panes and window, Tools, SSH hosts, Command forms, Tabs, Commands, Folders, Open in, Themes); scroll or use ↑ ↓ to move through it. Type to search all of it, ↩ to run and esc to close. The palette lists:
 
 - **Actions:** new tab, split, close pane, next or previous pane, floating panes, terminal only, full screen, show tasks, sessions.
+- **Tools:** connect to an SSH host, edit a file over SSH, broadcast a command, output highlighting on or off, and editing the highlighting rules and command forms.
 - **Tabs:** "Go to tab 3: …".
 - **Themes:** "Theme: Nord".
 - **Commands:** your saved commands, aliases and most-used commands ("Run: …"), which run in the focused pane.

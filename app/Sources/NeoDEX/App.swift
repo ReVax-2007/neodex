@@ -588,7 +588,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         let pane = lastFocused
         let cwd = ui.cwdPath
         let report: (String?) -> Void = { [weak self] err in if let err { self?.ui.notice = err } }
-        var list: [PaletteItem] = [
+        func group(_ name: String, _ items: [PaletteItem]) -> [PaletteItem] {
+            items.map { var it = $0; it.group = name; return it }
+        }
+        var list = group("Panes and window", [
             PaletteItem(label: "New tab", hint: "⌘T") { [weak self] in self?.newTab(from: pane) },
             PaletteItem(label: "Split right", hint: "⌘D") { [weak self] in if let pane { self?.split(pane, direction: "right", before: false) } },
             PaletteItem(label: "Split down", hint: "⇧⌘D") { [weak self] in if let pane { self?.split(pane, direction: "down", before: false) } },
@@ -601,6 +604,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             PaletteItem(label: "Toggle fullscreen", hint: "⌃⌘F") { [weak self] in self?.toggleFullScreen() },
             PaletteItem(label: "Show tasks") { [weak self] in self?.files.tasksShown = true },
             PaletteItem(label: "Sessions: switch, new, rename", hint: "⇧⌘S") { [weak self] in self?.showSessions(nil) },
+        ])
+        list += group("Tools", [
             PaletteItem(label: "SSH: connect to a host…", hint: "⇧⌘K") { [weak self] in self?.connectSSHAction(nil) },
             PaletteItem(label: "Edit a file over SSH…") { [weak self] in self?.editRemote(host: nil) },
             PaletteItem(label: "Broadcast a command to panes…", hint: "⌥⌘B") { [weak self] in self?.broadcastAction(nil) },
@@ -608,44 +613,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
                 guard let self else { return }
                 self.setHighlighting(!self.highlighting)
             },
-            PaletteItem(label: "Edit output highlighting rules") { [weak self] in self?.editConfig("highlight.toml", starter: highlightStarter) },
-            PaletteItem(label: "Edit command forms") { [weak self] in self?.editConfig("forms.toml", starter: formsStarter) },
-        ]
-        for host in SSHHosts.all() {
-            list.append(PaletteItem(label: "SSH: \(host)", hint: SSHHosts.configured().contains(host) ? "ssh config" : "recent") { [weak self] in self?.connectSSH(host) })
-            list.append(PaletteItem(label: "Edit a file on \(host)…") { [weak self] in self?.editRemote(host: host) })
-        }
-        list += CommandForm.all().map { f in
+            PaletteItem(label: "Edit output highlighting rules", hint: "highlight.toml") { [weak self] in self?.editConfig("highlight.toml", starter: highlightStarter) },
+            PaletteItem(label: "Edit command forms", hint: "forms.toml") { [weak self] in self?.editConfig("forms.toml", starter: formsStarter) },
+        ])
+        let configured = SSHHosts.configured()
+        list += group("SSH hosts", SSHHosts.all().flatMap { host in [
+            PaletteItem(label: "SSH: \(host)", hint: configured.contains(host) ? "ssh config" : "recent") { [weak self] in self?.connectSSH(host) },
+            PaletteItem(label: "Edit a file on \(host)…") { [weak self] in self?.editRemote(host: host) },
+        ] })
+        list += group("Command forms", CommandForm.all().map { f in
             PaletteItem(label: "Form: \(f.name)", hint: f.template.count > 40 ? String(f.template.prefix(39)) + "…" : f.template) { [weak self] in self?.runForm(f) }
-        }
-        list += ui.tabs.enumerated().map { i, t in
+        })
+        list += group("Tabs", ui.tabs.enumerated().map { i, t in
             PaletteItem(label: "Go to tab \(i + 1): \(t.title)", hint: i < 9 ? "⌘\(i + 1)" : nil) { [weak self] in self?.selectTab(i) }
-        }
-        list += Theme.all.map { t in
-            PaletteItem(label: "Theme: \(t.name)", hint: ui.theme.id == t.id ? "current" : nil) { [weak self] in self?.ui.setTheme(t) }
-        }
+        })
         if let c = side.commands {
             let run: (String) -> Void = { [weak self] cmd in report(self?.ui.runCommand(cmd, false)) }
-            list += c.saved.map { cmd in PaletteItem(label: "Run: \(cmd)", hint: "saved") { run(cmd) } }
-            list += (c.shell?.aliases ?? []).map { a in
+            var cmds = c.saved.map { cmd in PaletteItem(label: "Run: \(cmd)", hint: "saved") { run(cmd) } }
+            cmds += (c.shell?.aliases ?? []).map { a in
                 PaletteItem(label: "Run: \(a.name)", hint: a.value.count > 40 ? String(a.value.prefix(39)) + "…" : a.value) { run(a.name) }
             }
-            list += (c.shell?.frequent ?? []).filter { !c.saved.contains($0.command) }.map { f in
+            cmds += (c.shell?.frequent ?? []).filter { !c.saved.contains($0.command) }.map { f in
                 PaletteItem(label: "Run: \(f.command)", hint: "used \(f.count)×") { run(f.command) }
             }
+            list += group("Commands", cmds)
         }
-        if !cwd.isEmpty {
-            list += places.appsByUse.map { app in
-                PaletteItem(label: "Open \(prettyPath(cwd)) in \(app.name)") { [weak self] in report(self?.places.open(cwd, in: app)) }
-            }
-        }
+        var folders: [PaletteItem] = []
         var seen = Set<String>()
         for d in places.pinned + places.frequent(12) where seen.insert(d).inserted {
-            list.append(PaletteItem(label: "cd \(prettyPath(d))", hint: places.isPinned(d) ? "pinned" : "in this pane") { [weak self] in
+            folders.append(PaletteItem(label: "cd \(prettyPath(d))", hint: places.isPinned(d) ? "pinned" : "in this pane") { [weak self] in
                 report(self?.ui.changeDir(d))
             })
-            list.append(PaletteItem(label: "New tab in \(prettyPath(d))") { [weak self] in self?.newTab(in: d) })
+            folders.append(PaletteItem(label: "New tab in \(prettyPath(d))") { [weak self] in self?.newTab(in: d) })
         }
+        list += group("Folders", folders)
+        if !cwd.isEmpty {
+            list += group("Open in", places.appsByUse.map { app in
+                PaletteItem(label: "Open \(prettyPath(cwd)) in \(app.name)") { [weak self] in report(self?.places.open(cwd, in: app)) }
+            })
+        }
+        list += group("Themes", Theme.all.map { t in
+            PaletteItem(label: "Theme: \(t.name)", hint: ui.theme.id == t.id ? "current" : nil) { [weak self] in self?.ui.setTheme(t) }
+        })
         return list
     }
 
