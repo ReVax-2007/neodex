@@ -4,6 +4,7 @@
 import SwiftUI
 
 struct RightColumn: View {
+    @EnvironmentObject var ui: UIModel
     let side: SideModels
 
     var body: some View {
@@ -11,7 +12,7 @@ struct RightColumn: View {
             VStack(spacing: 10) {
                 if let m = side.net { NetworkPanels(net: m) }
                 if let m = side.commands { CommandsPanel(model: m) }
-                if let m = side.tasks { TasksPanel(model: m) }
+                if ui.shows("tasks") { TasksPanel(model: side.tasks) }
                 if let m = side.claude { ClaudePanel(model: m) }
                 if let m = side.about { AboutPanel(model: m) }
             }
@@ -27,6 +28,8 @@ struct PanelField: View {
     var mono = false
     var onSubmit: () -> Void = {}
     var onEscape: (() -> Void)?
+    /// Bump to give this field the keyboard.
+    var focusTick = 0
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -46,6 +49,7 @@ struct PanelField: View {
             .overlay(Rectangle().stroke(focused ? p.accent : p.lineHi, lineWidth: 1))
             .onSubmit(onSubmit)
             .onExitCommand { if let onEscape { onEscape() } else { focused = false } }
+            .onChange(of: focusTick) { _ in focused = true }
     }
 }
 

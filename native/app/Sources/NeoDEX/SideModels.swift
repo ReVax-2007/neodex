@@ -149,6 +149,11 @@ struct TaskList: Codable {
     let deleted: Int
 }
 
+struct TaskError: Error, CustomStringConvertible {
+    let message: String
+    var description: String { message }
+}
+
 private struct CoreResult<T: Codable>: Codable {
     let ok: T?
     let error: String?
@@ -224,8 +229,38 @@ final class TasksModel: ObservableObject {
     }
 
     func update(_ t: TaskItem, title: String, due: String, done: @escaping (String?) -> Void) {
-        let (id, body, prio) = (t.id, t.body, t.priority)
-        change({ neodex_task_update(id, title, body, prio, due) }, done: done)
+        update(t, title: title, body: t.body, priority: t.priority, due: due, done: done)
+    }
+
+    func update(_ t: TaskItem, title: String, body: String, priority: String, due: String, done: @escaping (String?) -> Void) {
+        let id = t.id
+        change({ neodex_task_update(id, title, body, priority, due) }, done: done)
+    }
+
+    func add(_ title: String, priority: String, due: String, done: @escaping (String?) -> Void) {
+        change({ neodex_task_add(title, "", priority, due) }, done: done)
+    }
+
+    func setCompleted(_ t: TaskItem, _ completed: Bool, done: @escaping (String?) -> Void) {
+        let id = t.id
+        change({ neodex_task_set_completed(id, completed) }, done: done)
+    }
+
+    /// To Get It Done's bin; `undoDelete` brings back the latest.
+    func delete(_ t: TaskItem, done: @escaping (String?) -> Void) {
+        let id = t.id
+        change({ neodex_task_delete(id) }, done: done)
+    }
+
+    /// `done` gets the restored task's id (nil: the bin was empty) or an error.
+    func undoDelete(done: @escaping (Result<Int32?, Error>) -> Void) {
+        queue.async { [weak self] in
+            let r: CoreResult<Int32?>? = Core.decode(neodex_task_undo_delete())
+            DispatchQueue.main.async {
+                if let e = r?.error ?? (r == nil ? "unreadable answer" : nil) { done(.failure(TaskError(message: e))) } else { done(.success(r!.ok ?? nil)) }
+                self?.reload()
+            }
+        }
     }
 
     // MARK: Dates, as the web app shows them
@@ -365,14 +400,14 @@ final class AboutModel: ObservableObject {
 final class SideModels {
     let net: NetModel?
     let claude: ClaudeModel?
-    let tasks: TasksModel?
+    /// Always: the TASKS tab uses it even when the panel is hidden.
+    let tasks = TasksModel()
     let commands: CommandsModel?
     let about: AboutModel?
 
     init(_ ui: UIModel) {
         net = ui.shows("network") ? NetModel() : nil
         claude = ui.shows("claude") ? ClaudeModel() : nil
-        tasks = ui.shows("tasks") ? TasksModel() : nil
         commands = ui.shows("commands") ? CommandsModel() : nil
         about = ui.shows("this-mac") ? AboutModel() : nil
     }

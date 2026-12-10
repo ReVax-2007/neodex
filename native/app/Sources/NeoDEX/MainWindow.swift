@@ -28,6 +28,7 @@ struct TerminalHost: NSViewRepresentable {
 struct RootView: View {
     @EnvironmentObject var ui: UIModel
     @EnvironmentObject var files: OpenFiles
+    @EnvironmentObject var tasks: TasksPage
     let terminal: TerminalContainer
     let side: SideModels
     let approvals: ApprovalsModel
@@ -46,6 +47,13 @@ struct RootView: View {
                         ZStack {
                             TerminalHost(container: terminal)
                             if let doc = files.current { FileViewerView(doc: doc).id(doc.path) }
+                            if files.tasksShown {
+                                TasksView(page: tasks, model: tasks.model) {
+                                    guard ui.runCommand("get_it_done", false) == nil else { return false }
+                                    files.showTerminal()
+                                    return true
+                                }
+                            }
                         }
                     }
                     .background(p.bg)
@@ -153,13 +161,15 @@ struct Header: View {
 struct TabStrip: View {
     @EnvironmentObject var ui: UIModel
     @EnvironmentObject var files: OpenFiles
+    @EnvironmentObject var tasks: TasksPage
 
     var body: some View {
         let p = ui.palette
         HStack(spacing: 0) {
             ForEach(Array(ui.tabs.enumerated()), id: \.element.id) { i, tab in
-                TabButton(index: i, tab: tab, active: i == ui.activeTab && files.active == nil, closable: ui.tabs.count > 1)
+                TabButton(index: i, tab: tab, active: i == ui.activeTab && files.active == nil && !files.tasksShown, closable: ui.tabs.count > 1)
             }
+            TasksTabButton(model: tasks.model)
             ForEach(files.docs, id: \.path) { FileTabButton(doc: $0) }
             Button { ui.newTab() } label: {
                 Text("+").font(Type.ui(Type.value)).foregroundColor(p.muted)
@@ -217,7 +227,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
     let window: NSWindow
     let terminal = TerminalContainer()
 
-    init(ui: UIModel, stats: StatsModel, side: SideModels, places: Places, approvals: ApprovalsModel, files: OpenFiles) {
+    init(ui: UIModel, stats: StatsModel, side: SideModels, places: Places, approvals: ApprovalsModel, files: OpenFiles, tasks: TasksPage) {
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -228,7 +238,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.minSize = NSSize(width: 720, height: 420)
-        window.contentView = NSHostingView(rootView: RootView(terminal: terminal, side: side, approvals: approvals).environmentObject(ui).environmentObject(stats).environmentObject(places).environmentObject(files))
+        window.contentView = NSHostingView(rootView: RootView(terminal: terminal, side: side, approvals: approvals).environmentObject(ui).environmentObject(stats).environmentObject(places).environmentObject(files).environmentObject(tasks))
         window.delegate = self
         applyTheme(ui.theme, opacity: ui.config.backgroundOpacity ?? 1)
         window.center()

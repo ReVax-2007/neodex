@@ -196,6 +196,18 @@ pub extern "C" fn neodex_task_set_completed(id: i32, completed: bool) -> *mut c_
 
 /// Nanoseconds-since-epoch modification times of the database and its WAL (JSON array);
 /// a change means either app wrote it.
+/// Move a task to Get It Done's bin: {"ok": null} or {"error": "..."}.
+#[no_mangle]
+pub extern "C" fn neodex_task_delete(id: i32) -> *mut c_char {
+    result(tasks::task_delete(id))
+}
+
+/// Restore the most recently binned task: {"ok": id | null} or {"error": "..."}.
+#[no_mangle]
+pub extern "C" fn neodex_task_undo_delete() -> *mut c_char {
+    result(tasks::task_undo_delete())
+}
+
 #[no_mangle]
 pub extern "C" fn neodex_tasks_stamp() -> *mut c_char {
     let ms = tasks::db_stamp().map(|t| {

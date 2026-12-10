@@ -169,7 +169,18 @@ final class FileDoc: NSObject, ObservableObject, NSTextViewDelegate {
 final class OpenFiles: ObservableObject {
     @Published private(set) var docs: [FileDoc] = []
     /// The file tab shown in place of the terminal, if any.
-    @Published var active: String?
+    @Published var active: String? {
+        didSet { if active != nil { tasksShown = false } }
+    }
+    /// The TASKS tab is shown in place of the terminal.
+    @Published var tasksShown = false {
+        didSet { if tasksShown { active = nil } }
+    }
+
+    func showTerminal() {
+        active = nil
+        tasksShown = false
+    }
 
     private let ui: UIModel
     init(ui: UIModel) { self.ui = ui }

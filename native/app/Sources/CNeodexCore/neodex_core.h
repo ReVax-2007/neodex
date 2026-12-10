@@ -38,6 +38,8 @@ char *neodex_tasks_list(void);
 char *neodex_task_add(const char *title, const char *body, const char *priority, const char *due);
 char *neodex_task_update(int32_t id, const char *title, const char *body, const char *priority, const char *due);
 char *neodex_task_set_completed(int32_t id, bool completed);
+char *neodex_task_delete(int32_t id);
+char *neodex_task_undo_delete(void);
 char *neodex_tasks_stamp(void);
 
 // Agent permission hooks on 127.0.0.1:47821. cb gets {"request": {...}} or {"closed": id}

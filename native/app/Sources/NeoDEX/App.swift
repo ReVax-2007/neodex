@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     let places = Places()
     let approvals = ApprovalsModel()
     private lazy var files = OpenFiles(ui: ui)
+    private var tasksPage: TasksPage!
     private var watchers: Set<AnyCancellable> = []
     private var side: SideModels!
     private(set) var stats: StatsModel!
@@ -32,15 +33,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         }
         stats = StatsModel()
         side = SideModels(ui)
-        main = MainWindow(ui: ui, stats: stats, side: side, places: places, approvals: approvals, files: files)
+        tasksPage = TasksPage(model: side.tasks)
+        main = MainWindow(ui: ui, stats: stats, side: side, places: places, approvals: approvals, files: files, tasks: tasksPage)
         // A file tab takes the keyboard from the terminal it covers; closing it gives it back.
-        files.$active.removeDuplicates().dropFirst().sink { [weak self] path in
-            DispatchQueue.main.async { self?.focusForActiveTab(showingFile: path != nil) }
+        // The TASKS tab takes it too, for Get It Done's keys.
+        files.$active.combineLatest(files.$tasksShown).map { $0 != nil || $1 }.removeDuplicates().dropFirst().sink { [weak self] covered in
+            DispatchQueue.main.async { self?.focusForActiveTab(showingFile: covered) }
         }.store(in: &watchers)
         approvals.start()
         // The popup owns Esc and ⌘↩ while it's up, whichever view has the keyboard.
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            self?.approvals.handle(e) == true ? nil : e
+            guard let self else { return e }
+            if self.approvals.handle(e) { return nil }
+            // Get It Done's keys on the TASKS tab, unless a field is being typed in.
+            if self.files.tasksShown, self.ui.paletteItems == nil, !(self.main.window.firstResponder is NSText),
+               self.tasksPage.handle(e) { return nil }
+            return e
         }
         ui.selectTab = { [weak self] i in self?.selectTab(i) }
         ui.newTab = { [weak self] in self?.newTab(from: nil) }
@@ -230,7 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     }
 
     func selectTab(_ i: Int) {
-        files.active = nil
+        files.showTerminal()
         guard let ws, ws.tabs.indices.contains(i), i != ui.activeTab else { return }
         change { $0.active = i }
         if let first = tabs[i].panes.first { main.window.makeFirstResponder(first) }
@@ -294,9 +302,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     @objc func newTabAction(_ sender: Any?) { newTab(from: focusedPane) }
     @objc func closePaneAction(_ sender: Any?) {
         if let f = files.active { return files.close(f) }
+        if files.tasksShown { return }
         if let p = focusedPane { confirmAndKill([p.id], what: "this pane") }
     }
-    @objc func saveFile(_ sender: Any?) { files.current?.save() }
+    @objc func saveFile(_ sender: Any?) {
+        if files.tasksShown { tasksPage.save() } else { files.current?.save() }
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         files.confirmQuit() ? .terminateNow : .terminateCancel
@@ -403,6 +414,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             PaletteItem(label: "Show or hide floating panes", hint: "⇧⌘F") { [weak self] in self?.toggleFloatingPanes(nil) },
             PaletteItem(label: ui.terminalOnly ? "Show panels" : "Terminal only (hide panels)", hint: "⌘B") { [weak self] in self?.ui.terminalOnly.toggle() },
             PaletteItem(label: "Toggle fullscreen", hint: "⌃⌘F") { [weak self] in self?.toggleFullScreen() },
+            PaletteItem(label: "Show tasks") { [weak self] in self?.files.tasksShown = true },
         ]
         list += ui.tabs.enumerated().map { i, t in
             PaletteItem(label: "Go to tab \(i + 1): \(t.title)", hint: i < 9 ? "⌘\(i + 1)" : nil) { [weak self] in self?.selectTab(i) }
