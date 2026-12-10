@@ -1,25 +1,419 @@
-# Native neoDEX
+# neoDEX (native)
 
-The next neoDEX: a native macOS app instead of a webview. It's built here, beside the current
-Tauri app, which stays installed and working until this one does everything it does.
+A native macOS rebuild of neoDEX, the sci-fi terminal and system monitor in the spirit of [eDEX-UI](https://github.com/GitSquared/edex-ui). It shows your shell in the middle and your Mac around it: CPU, memory, battery, processes, network, files, tasks and Claude usage.
 
-## Parts
+This version has no web view and no Chromium:
 
-| Part | What it is | Takes from |
+- The window is AppKit and SwiftUI.
+- Each terminal is drawn by [Ghostty](https://ghostty.org)'s engine (libghostty) on the GPU with Metal.
+- Your shells live in a small background service, `neodexd`, so they keep running when you quit the app. This works like [Zellij](https://zellij.dev) and tmux sessions.
+
+It's built beside the current Tauri neoDEX (the rest of this repository, see the [root README](../README.md)). That app keeps working until this one can do everything it does. The two share the Rust core in [`core/`](../core), the config file and the Get It Done task list.
+
+```
+┌ header: neoDEX · folder ······················ SESSION main · TERMINAL ONLY · THEME ┐
+├ System ──────┐┌ tab · tab · TASKS · + ─────────────┐┌ Network status ─────────────┤
+│ clock        ││                                    ││ Network traffic             │
+│ CPU          ││   terminals: tabs, splits,         ││ Commands                    │
+│ Memory       ││   floating panes (Ghostty engine)  ││ Tasks                       │
+│ Battery      │├ Filesystem ────────────────────────┤│ Claude usage                │
+│ Processes    ││ pinned · frequent · grid · disk    ││ This Mac                    │
+└──────────────┘└────────────────────────────────────┘└─────────────────────────────┘
+```
+
+## Contents
+
+- [What it does](#what-it-does)
+- [How it fits together](#how-it-fits-together)
+- [Requirements](#requirements)
+- [Building](#building)
+- [Installing](#installing)
+- [Running](#running)
+- [Using it](#using-it)
+- [Workspaces and sessions](#workspaces-and-sessions)
+- [Layout files](#layout-files)
+- [The `neodexd` command](#the-neodexd-command)
+- [Configuration](#configuration)
+- [Claude Code and Codex approvals](#claude-code-and-codex-approvals)
+- [Files it reads and writes](#files-it-reads-and-writes)
+- [Environment variables](#environment-variables)
+- [Troubleshooting](#troubleshooting)
+- [Uninstalling](#uninstalling)
+- [Development](#development)
+- [Status and known limits](#status-and-known-limits)
+
+## What it does
+
+- **A real terminal.** Ghostty's engine handles everything: colours, true colour, ligatures, mouse, selection, scrollback, links and Unicode, rendered with Metal.
+- **Shells that outlive the window.** Quit neoDEX with ⌘Q, or let it crash, and every shell keeps running. When you reopen it, the same tabs, splits and floating panes come back, each showing its recent output.
+- **Workspaces you can switch between.** Each workspace is a named set of tabs, like a Zellij session. Switch with ⇧⌘S. The one you leave keeps running.
+- **Saved and restorable.** Workspaces are saved to disk every 10 seconds. After a reboot, a saved workspace comes back with the same tabs and splits, each pane in its last folder, running its command again.
+- **Layout files.** You can describe a workspace in TOML (tabs, splits with sizes, floating panes, folders, commands) and start it with one command.
+- **Tabs, splits and floating panes.** Splits run side by side or stacked, and divider drags are saved. Floating panes sit over the tiled ones.
+- **The panels around the terminal:**
+  - **System:** clock, date, uptime, CPU per core group, temperature, memory, swap, battery and top processes.
+  - **Network:** status, IP, ping, public IP, DNS and traffic.
+  - **Commands:** your saved commands, shell aliases and most-used commands.
+  - **Tasks:** your Get It Done list.
+  - **Claude usage:** your plan limits.
+  - **This Mac:** a neofetch-style summary.
+  - **Filesystem:** the focused pane's folder.
+- **A file viewer and editor.** Click a file to open it in a tab:
+  - text opens in an editor, and ⌘S saves;
+  - markdown is shown rendered;
+  - images are shown.
+- **A TASKS tab.** This is the whole Get It Done list, with filters, search, tags and Get It Done's keys.
+- **A command palette** (⇧⌘P) for actions, tabs, themes, saved commands and folders.
+- **Approval popups** for Claude Code and Codex permission requests.
+- **21 themes**, matching the Tauri app.
+
+## How it fits together
+
+| Part | Language | What it does |
 |---|---|---|
-| `neodexd` (Rust, this folder) | A background process that owns every shell. Quitting or crashing the app leaves them running; reopening shows them again. Also keeps workspaces (tabs, splits, floating panes) and saves them so they can be brought back after a reboot. | Zellij and tmux sessions |
-| `NeoDEX.app` (Swift, AppKit + SwiftUI) | Windows, tabs, splits, floating panes, the side panels, the command palette and the session manager. | eDEX-UI's look, the current neoDEX |
-| libghostty | Ghostty's terminal engine and Metal renderer, one per pane. Each pane runs `neodexd attach-pane <id>`, so the shell lives in `neodexd`, not in the app. | Ghostty |
-| Rust core (`core/`, shared with the Tauri app) | Stats, power, network, shell commands, Get It Done tasks, Claude usage and About; approvals and config move in next. `native/corelib` wraps it in a C interface (JSON strings) for Swift. | The current neoDEX |
+| `neodexd` ([`neodexd/`](neodexd)) | Rust | The background service. It owns every shell (one pseudo-terminal per pane), keeps each pane's last 1 MB of output, and keeps workspaces and saves them. It talks over a Unix socket that only you can open. It's started automatically, and it's also a command-line tool. |
+| `NeoDEX.app` ([`app/`](app)) | Swift (AppKit + SwiftUI) | The window, tabs, splits, floating panes, panels, palette, session manager, file viewer and approvals popup. |
+| libghostty ([`vendor/ghostty`](vendor), built from source) | Zig | Ghostty's terminal engine and Metal renderer, one per pane. Each pane runs `neodexd attach-pane <id>`, so the shell itself lives in `neodexd`, not in the app. |
+| `neodex-core` ([`../core`](../core)) | Rust | Stats, battery, network, processes, files, shell commands, tasks, Claude usage, About and approvals. The Tauri app uses it too. |
+| `corelib` ([`corelib/`](corelib)) | Rust | Wraps `neodex-core` in a small C interface (JSON strings) that Swift links against. |
 
-## Zellij ideas, and where they live
+When you open a tab:
 
-- **Sessions survive quitting:** `neodexd` owns the PTYs. A pane's output since it started (the last 1 MB) is replayed when something attaches to it again.
-- **Workspaces and the session manager:** a workspace is a named set of tabs, like a Zellij session. `neodexd ls` lists live ones and saved ones. A saved one (after a reboot, or `kill`) can be brought back with `resurrect`: same tabs and splits, each pane in its last folder, running its command again.
-- **Layout files:** TOML files describing tabs, splits (with sizes), floating panes, folders and commands, like Zellij's KDL layouts. `neodexd new api --layout ~/.config/neodex/layouts/api.toml`.
-- **Floating panes:** part of the layout model (position and size in percent of the tab); the app draws them over the tiled panes.
+1. The app asks `neodexd` to start a shell.
+2. `neodexd` starts it and gives it an id.
+3. The app creates a Ghostty surface whose "program" is `neodexd attach-pane <id>`.
+
+Keys go from Ghostty to the shell through `neodexd`, and output comes back the same way. When the app quits, only the `attach-pane` processes end. The shells stay with `neodexd`.
+
+## Requirements
+
+- **macOS 13 (Ventura) or newer**, on Apple silicon. The build makes an arm64 app; Intel isn't built or tested.
+- **Xcode** (the full app, not just the Command Line Tools), for Swift 5.9 or newer and the Metal shader compiler. `build.sh` uses `/Applications/Xcode.app` even if `xcode-select` points at the Command Line Tools.
+- **Rust** (stable, from [rustup.rs](https://rustup.rs)), for `neodexd`, `neodex-core` and `corelib`.
+- **Zig 0.17.0**, only to build Ghostty's engine. Ghostty 1.4.0 needs exactly this version.
+- **git**, to fetch Ghostty.
+- About 2 GB of disk for Ghostty's build and Rust's `target` folders.
+
+These are optional:
+
+- Get It Done, for the Tasks panel and tab. Without it, the panel says it can't find the list.
+- Claude Code, signed in, for the Claude usage panel.
+
+## Building
+
+Run all commands from the repository root unless a step says otherwise.
+
+### 1. Get Ghostty's source and Zig
+
+Both go in `native/vendor/`, which git ignores.
+
+```bash
+mkdir -p native/vendor && cd native/vendor
+```
+
+```bash
+git clone --depth 1 --branch v1.4.0 https://github.com/ghostty-org/ghostty
+```
+
+Download Zig 0.17.0 for macOS (aarch64) from [ziglang.org/download](https://ziglang.org/download/). Unpack it so the `zig` binary is at `native/vendor/zig/zig`, then check it from the repository root:
+
+```bash
+native/vendor/zig/zig version
+```
+
+It should print `0.17.0`.
+
+### 2. Install Xcode's Metal toolchain (once)
+
+```bash
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -downloadComponent MetalToolchain
+```
+
+### 3. Build Ghostty's engine
+
+This makes `GhosttyKit.xcframework`. It takes several minutes the first time, and you only need to do it again when Ghostty's version changes.
+
+```bash
+cd native/vendor/ghostty
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer PATH=../zig:$PATH \
+  zig build -Demit-xcframework=true -Demit-macos-app=false -Dxcframework-target=native -Doptimize=ReleaseFast
+```
+
+When it's done, `native/vendor/ghostty/macos/GhosttyKit.xcframework` exists.
+
+### 4. Build neoDEX
+
+```bash
+cd native && ./build.sh
+```
+
+`build.sh` does four things:
+
+1. It builds `neodexd` in release mode.
+2. It builds `corelib` for macOS 13.
+3. It builds the Swift app.
+4. It assembles `native/build/NeoDEX.app`, with `neodexd` inside it, and signs it ad hoc so it runs on this Mac.
+
+`./build.sh debug` builds the Swift part in debug mode. It compiles faster, which is what you want while working on the app.
+
+Always build with `build.sh`. A plain `swift build` in `app/` fails to link when `corelib` has changed, because `corelib` has to be rebuilt first.
+
+## Installing
+
+The build is a normal app bundle, so you can run it where it is or copy it to Applications:
+
+```bash
+ditto native/build/NeoDEX.app /Applications/NeoDEX.app
+```
+
+To update it, rebuild, quit neoDEX (⌘Q), and copy it again. Your shells survive the update, because they live in `neodexd`.
+
+A `neodexd` that is already running keeps its old version until it's stopped. After an update that changes `neodexd`, stop it once. This ends all shells (their workspaces stay saved):
+
+```bash
+native/build/NeoDEX.app/Contents/MacOS/neodexd stop
+```
+
+The app is signed ad hoc, not with an Apple Developer ID. On another Mac, Gatekeeper blocks it the first time: right-click the app and choose **Open**.
+
+To use the `neodexd` command from any terminal, link it onto your `PATH` (this assumes `~/.local/bin` is on it):
+
+```bash
+ln -sf "$PWD/native/build/NeoDEX.app/Contents/MacOS/neodexd" ~/.local/bin/neodexd
+```
+
+If you installed to Applications, link `/Applications/NeoDEX.app/Contents/MacOS/neodexd` instead.
+
+## Running
+
+```bash
+open native/build/NeoDEX.app
+```
+
+Or double-click it in Finder, or open it from Spotlight or Launchpad once it's in Applications.
+
+On launch, the app:
+
+1. Connects to `neodexd`, or starts it if it isn't running.
+2. Opens the last workspace this window showed (`main` the first time):
+   - if it's running, the app shows it;
+   - if it's saved but not running (after a reboot or `neodexd kill`), the app brings it back;
+   - if it doesn't exist, the app creates it with one shell in your home folder.
+3. Starts the approvals listener on 127.0.0.1:47821. If the Tauri neoDEX is open, it already holds that port, and requests go there instead.
+
+To open a particular workspace for one run, without changing which one the window remembers:
+
+```bash
+NEODEX_WORKSPACE=api native/build/NeoDEX.app/Contents/MacOS/NeoDEX
+```
+
+## Using it
+
+### The window
+
+- **Header:**
+  - the folder of the focused pane;
+  - **SESSION** with the current workspace's name, which opens the session manager;
+  - **TERMINAL ONLY**, which hides the panels;
+  - **THEME**, a menu with every theme.
+- **Left column:** the System panel.
+- **Middle:**
+  - the tab strip: terminal tabs, open files, **TASKS** and **+**;
+  - the terminals;
+  - the Filesystem panel below them.
+- **Right column:** Network status, Network traffic, Commands, Tasks, Claude usage and This Mac.
+
+⌘B or **TERMINAL ONLY** hides both columns and the Filesystem panel, and the setting is remembered. ⌃⌘F toggles full screen.
+
+### Keyboard
+
+**Terminals and panes**
+
+| Keys | Action |
+|---|---|
+| ⌘T | New tab, in the focused pane's folder |
+| ⌘D | Split right |
+| ⇧⌘D | Split down |
+| ⌥⌘F | New floating pane |
+| ⇧⌘F | Show or hide floating panes |
+| ⌘] / ⌘[ | Next / previous pane |
+| ⌘W | Close the pane (ends its shell; asks first if a program is running in it), or close the open file |
+| ⌘1 – ⌘9 | Go to tab 1–9 |
+| ⌘C / ⌘V | Copy / paste |
+| ⌘= / ⌘- / ⌘0 | Bigger / smaller / default text |
+
+**Window and tools**
+
+| Keys | Action |
+|---|---|
+| ⇧⌘P | Command palette |
+| ⇧⌘S | Session manager |
+| ⌘B | Terminal only: hide or show the panels |
+| ⌃⌘F | Full screen |
+| ⌘S | Save the open file (or the task being edited in TASKS) |
+| ⌘H | Hide neoDEX |
+| ⌘M | Minimize |
+| ⌘Q | Quit. Shells keep running. Asks first if a file has unsaved changes |
+
+Terminal keys are Ghostty's keybindings, handled by neoDEX. Ghostty's other bindings work too, and you can change them in `engine.conf`; see [Configuration](#configuration).
+
+### Tabs, splits and floating panes
+
+- **Opening:** ⌘T opens a tab, and ⌘D or ⇧⌘D splits the focused pane. The new shell starts in the focused pane's folder.
+- **Closing:** a tab's **×** closes the whole tab and ends its shells, asking first if a program is still running. ⌘W does the same for one pane. Typing `exit` in a shell closes its pane. When the last pane of a workspace exits, the workspace ends and its saved copy is deleted, because you closed it.
+- **Resizing:** drag the divider between split panes. The sizes are saved to the workspace and come back after switching sessions or relaunching.
+- **Floating panes:** they sit over the tiled panes, with an accent-coloured border, at a position and size kept in percent of the tab. ⇧⌘F hides them all without ending them.
+
+### Command palette (⇧⌘P)
+
+Type to filter, use ↑ ↓ to choose, ↩ to run and esc to close. The palette lists:
+
+- **Actions:** new tab, split, close pane, next or previous pane, floating panes, terminal only, full screen, show tasks, sessions.
+- **Tabs:** "Go to tab 3: …".
+- **Themes:** "Theme: Nord".
+- **Commands:** your saved commands, aliases and most-used commands ("Run: …"), which run in the focused pane.
+- **Folders:** pinned and frequent folders. "cd …" runs in the focused pane, and "New tab in …" opens a tab there.
+- **Apps:** "Open ~/code in Visual Studio Code", and the same for the other apps you have.
+
+### System panel (left)
+
+- **Clock** with date, uptime, OS, and battery or power state.
+- **Mac details:** manufacturer, model and chassis.
+- **CPU:** live graphs per core group, temperature, P- and E-core counts, and the task count.
+- **Memory:** a grid showing how full it is, plus swap.
+- **Battery:** charge, time left, health, cycle count, temperature, power draw, capacity and adapter.
+- **Top processes:**
+  - sort by CPU or MEM;
+  - filter by name;
+  - click a process for **Quit**, **Force Quit…** (which asks first) and **Copy PID**.
+
+### Filesystem panel (bottom)
+
+It follows the focused pane: when you `cd` in the shell, the panel moves with you.
+
+- **Places:**
+  - **Pinned** folders;
+  - **Frequent** folders, the ones you visit most.
+- **Using the listing:**
+  - Click a folder to `cd` there in the focused pane.
+  - Click a file to open it in a file tab.
+  - Drag a file onto a terminal to type its path.
+- **Right-click a folder** for **Go Here in the Terminal**, **New Tab Here**, **Pin to Places** (or **Unpin**), **Copy Path**, and **Open in** Finder and the other apps you have (VS Code, JetBrains IDEs, Git clients, other terminals).
+- **Toolbar:**
+  - **Show dotfiles**;
+  - grid or list view;
+  - **Pin** the current folder;
+  - **Open in…**.
+- **Footer:** how full the disk holding this folder is.
+
+### File tabs
+
+Clicking a file opens it in a tab next to the terminal tabs.
+
+- **Text and code** opens in an editor:
+  - ⌘S saves, and an unsaved file shows a dot on its tab;
+  - ⌘F finds;
+  - undo and redo work as usual.
+- **Markdown** is shown rendered. **Edit** switches to the source, and **Preview** goes back.
+- **Images** are shown.
+
+Text files over 5 MB and other files over 40 MB aren't opened. Closing a tab with unsaved changes (⌘W or its **×**) asks whether to save, and quitting asks too. Click a terminal tab to go back to the terminal.
+
+### Right column
+
+- **Network status:** online or offline, local IPv4, ping to 1.1.1.1, public IP and DNS servers.
+- **Network traffic:** a live down and up graph, current rates and totals.
+- **Commands** has three tabs:
+  - **SAVED:** commands you starred;
+  - **ALIASES:** your shell's aliases;
+  - **MOST USED:** from your shell history.
+
+  Click a command to run it in the focused pane, ⌥-click to type it without running, and click ☆ to save it. Use the filter box to search.
+- **Tasks:**
+  - open tasks from Get It Done, due ones first;
+  - type in the box and press ↩ to add a task due today;
+  - tick one to complete it.
+- **Claude usage:** your Claude plan's limits and when they reset, read with the token Claude Code keeps in your Keychain. neoDEX never refreshes or stores that token.
+- **This Mac:** user and host, macOS version, chip, memory, uptime, shell and more.
+
+### TASKS tab
+
+**TASKS**, after the terminal tabs, opens your whole Get It Done list. A badge on the tab shows how many tasks are overdue.
+
+- **Filters:** Open, Due today, Overdue, Done and All, plus `#tag` and `@context` chips.
+- **Search** by text.
+- **Detail editor:** title, notes, priority and due date.
+
+When no text field has the keyboard, Get It Done's keys work:
+
+| Key | Action |
+|---|---|
+| j / k or ↓ / ↑ | Move |
+| space | Complete or reopen |
+| a or n | Add |
+| e or ↩ | Edit |
+| p | Change priority |
+| d | Delete |
+| u | Undo the delete |
+| / | Search |
+| esc | Clear the search or filter, then the selection |
+| ⌘S | Save the task being edited |
+
+Tasks live in Get It Done's own database, so changes show in Get It Done, and in the Tauri neoDEX, within a couple of seconds.
+
+### Themes
+
+Pick a theme from **THEME** in the header or from the palette. It recolours the panels and the terminals.
+
+- **neoDEX:** Tron, Amber, Ghost, Phosphor, Crimson, Synth, Paper (light).
+- **Dark:** Dracula, Nord, Catppuccin Mocha, Tokyo Night, Gruvbox Dark, One Dark, Solarized Dark, Rosé Pine, Monokai Pro, iTerm2 Default.
+- **Light:** Catppuccin Latte, Solarized Light, GitHub Light, Gruvbox Light.
+
+The terminal colours match Ghostty's and iTerm2's versions of each scheme.
+
+## Workspaces and sessions
+
+A **workspace** is a named set of tabs, with their splits, floating panes, folders and commands. `neodexd` keeps every workspace you start, whether or not a window shows it.
+
+| State | Meaning |
+|---|---|
+| **live** (green dot) | Its shells are running in `neodexd`. |
+| **saved** | Its shells aren't running, but its layout is saved. Opening it starts a new shell in each pane's last folder, running that pane's command again. |
+
+Live workspaces are saved every 10 seconds and when `neodexd` stops. That's what lets them come back after a reboot.
+
+### Session manager (⇧⌘S)
+
+Open it with ⇧⌘S, the **SESSION** button in the header, or "Sessions" in the palette. It lists every workspace:
+
+- the current one first, marked **THIS WINDOW**;
+- then live ones;
+- then saved ones.
+
+Each row shows how many tabs and panes it has, and says "open elsewhere" if another window shows it.
+
+| To | Do |
+|---|---|
+| Switch this window to a workspace | Click it, or choose it with ↑ ↓ and press ↩. The workspace you leave keeps running. |
+| Start a new workspace | Type a name that doesn't exist yet and press ↩. It starts with one shell in your home folder. |
+| Rename one | Click **Rename**, type the new name, and press ↩. |
+| Stop a workspace's shells but keep it | **End shells** (live workspaces other than this one). It asks first. |
+| Delete a saved workspace | **Forget** (saved workspaces other than this one). It asks first. |
+| Close the manager | esc |
+
+Workspace names can use letters, digits, `.`, `_` and `-`, up to 64 characters, and can't start with `.`.
+
+The window remembers the last workspace it showed and opens it next time.
 
 ## Layout files
+
+A layout file describes a workspace in TOML, like Zellij's KDL layouts. Start one with:
+
+```bash
+neodexd new api --layout ~/.config/neodex/layouts/api.toml
+```
+
+Then switch to it in the session manager.
 
 ```toml
 cwd = "~/code/api"          # default folder for every pane
@@ -29,11 +423,11 @@ name = "dev"
 direction = "right"         # children side by side ("down": stacked)
 
   [[tabs.panes]]
-  run = "npm run dev"
-  size = 60                 # percent of the tab
+  run = "npm run dev"       # command to run in the pane's shell
+  size = 60                 # percent of the parent split
 
   [[tabs.panes]]
-  direction = "down"
+  direction = "down"        # a nested split
     [[tabs.panes.panes]]
     run = "git status"
     [[tabs.panes.panes]]
@@ -41,7 +435,7 @@ direction = "right"         # children side by side ("down": stacked)
 
   [[tabs.floating]]
   run = "htop"
-  x = 60                    # percent from the left / top
+  x = 60                    # percent from the left / top of the tab
   y = 10
   width = 35
   height = 50
@@ -52,47 +446,300 @@ name = "logs"
   run = "tail -f log/development.log"
 ```
 
-## Building
+| Key | Where | Meaning |
+|---|---|---|
+| `cwd` | top level, tab, pane, floating | Folder. `~` is your home folder. A relative path is taken from the top-level `cwd`, or from where you ran `neodexd new`. |
+| `name` | tab | The tab's title. |
+| `direction` | tab, pane | `"right"` (side by side) or `"down"` (stacked), for its `panes`. |
+| `panes` | tab, pane | The children of a split. A pane without `panes` is a terminal, and so is a tab without them. |
+| `size` | pane | Percent of its parent split. Panes without a size share what's left equally. |
+| `run` | tab, pane, floating | A command run in the pane's shell when it starts, and again when the workspace is brought back. |
+| `floating` | tab | Floating panes, with `x`, `y`, `width` and `height` in percent of the tab. |
 
-Ghostty's engine is built from its source, pinned to a release. Both go in `native/vendor/`, which git ignores.
+Check a layout without starting it:
 
-```sh
-cd native/vendor
-git clone --depth 1 --branch v1.4.0 https://github.com/ghostty-org/ghostty
-# Zig 0.17.0 (the version Ghostty 1.4.0 needs) from ziglang.org, unpacked into vendor/zig
-xcodebuild -downloadComponent MetalToolchain     # once: Xcode's Metal shader compiler
-cd ghostty
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer PATH=../zig:$PATH \
-  zig build -Demit-xcframework=true -Demit-macos-app=false -Dxcframework-target=native -Doptimize=ReleaseFast
-cd ../.. && ./build.sh          # builds neodexd and corelib, then native/build/NeoDEX.app
+```bash
+neodexd layout-check ~/.config/neodex/layouts/api.toml
 ```
 
-Run `native/build/NeoDEX.app`. It shows the workspace `main` (or `$NEODEX_WORKSPACE`), starting `neodexd` if needed.
+## The `neodexd` command
 
-The window is laid out like neoDEX: header with the theme menu, the System panel (clock, CPU, memory, battery, top processes) on the left, tabs and terminals in the middle, below them the Files panel (click a folder to `cd` there, click a file to open it in a tab: text in an editor with ⌘S to save, markdown rendered, images shown; drag a file onto a pane to type its path, pin folders, open a folder in an app), and on the right Network, Commands (click runs one in the focused pane, ⌥-click only types it), Tasks (Get It Done's list), Claude usage and This Mac. The theme comes from `theme` in `~/.config/neodex/config.toml` if set, else the last one picked in the menu; `font-family`, `font-size`, `background-opacity` and `hide-panels` there apply too. The terminals get the theme's colours through Ghostty's engine settings. Anything else for the engine goes in `~/Library/Application Support/neoDEX/engine.conf`, in Ghostty's config format, and wins over neoDEX's.
+`neodexd` is also a command-line tool for your workspaces. It starts the background service when it needs to.
 
-In the app:
+```
+neodexd ls                          workspaces, running and saved
+neodexd new NAME [--layout FILE] [--cwd DIR]
+                                    start a workspace (from a layout file)
+neodexd attach NAME                 this terminal shows the workspace's first pane
+neodexd attach-pane ID              this terminal shows pane ID (the app uses this)
+neodexd kill NAME                   end its shells; it stays saved
+neodexd resurrect NAME              bring a saved workspace back
+neodexd forget NAME                 delete a saved workspace
+neodexd rename NAME NEW
+neodexd layout-check FILE           check a layout file
+neodexd serve                       run the daemon (started for you when needed)
+neodexd stop                        save everything, end every shell, stop the daemon
+```
 
-- ⌘T new tab, ⌘D split right, ⇧⌘D split down, ⌥⌘F new floating pane, ⇧⌘F show or hide floating panes, ⌘[ and ⌘] move between panes. These are Ghostty's keybindings (and its copy, paste, font size and the rest), handled by neoDEX.
-- Claude Code and Codex permission requests (their `PermissionRequest` hook, see docs/integrations.md) pop up over the window: Esc denies, ⌘↩ allows. If the Tauri neoDEX is running it holds the port, and the requests go there.
-- The TASKS tab, after the terminal tabs, is Get It Done's whole list: filters, #tag and @context chips, search, a detail editor with notes, and Get It Done's keys (j k, space, a, e, p, d, u, /; ⌘S saves).
-- ⇧⌘P opens the command palette: actions, tabs, themes, saved commands and folders by name.
-- ⌘1–⌘9 pick a tab, ⌘B hides or shows the panels, ⌃⌘F toggles full screen.
-- ⌘W closes a pane and ends its shell, asking first if a program is running in it. A tab's × does the same for the whole tab.
-- ⌘Q quits and leaves every shell running. Opening neoDEX again shows the same tabs, splits and floating panes, each with its output so far.
+For example, to list workspaces, start one in a folder, and show it in the current terminal:
 
-## Milestones
+```bash
+neodexd ls
+```
 
-1. **`neodexd`** (done): sessions, attach, replay, workspaces, layouts, saving and resurrecting.
-2. **libghostty build** (done): Ghostty 1.4.0 built as `GhosttyKit.xcframework`.
-3. **App shell** (done): AppKit windows, each pane a libghostty surface running `neodexd attach-pane`.
-4. **Tabs, splits, floating panes** (done) from `neodexd` workspaces, changed with Ghostty's keybindings. The session manager (⇧⌘S, or SESSION in the header) lists live and saved workspaces: switch this window to one (its shells keep running), start a new one by typing its name, rename, end a workspace's shells (it stays saved), or forget a saved one. The window reopens the last workspace it showed; `NEODEX_WORKSPACE` overrides that for one run. Dragging a divider between split panes saves the sizes to the workspace, so they come back next time.
-5. **Panels** in SwiftUI over the shared Rust core. Done: theme, layout, System panel, the right column, Files, command palette, approvals popup, file viewer, TASKS tab.
-6. **Parity** with the Tauri app (keybindings, profiles, Finder service, notifications), then switch.
+```bash
+neodexd new scratch --cwd ~/Desktop
+```
 
-## Limits now
+```bash
+neodexd attach scratch
+```
 
-- Replay sends the raw output again, so a full-screen program (vim, htop) comes back after it redraws, which `attach-pane` triggers with a resize. Keeping a libghostty-vt screen per pane in `neodexd` would restore it exactly; that comes with milestone 2.
-- Typing goes to the engine key by key; input methods that compose characters (Japanese, Chinese, Korean, and dead keys like ⌥E) aren't wired up yet.
-- Only the workspace `main` is shown; other workspaces are reached with `neodexd attach NAME` in a terminal until the session manager exists.
-- Resurrection runs each pane's command again in its folder; what the shell had in memory (history, variables) is gone, as with Zellij.
+`attach` shows a workspace's shell in any terminal (Terminal.app, iTerm2, or over ssh), not only in neoDEX.
+
+## Configuration
+
+### `~/.config/neodex/config.toml`
+
+This is the same file the Tauri neoDEX uses (see [docs/configuration.md](../docs/configuration.md)). The native app reads these top-level keys when it starts:
+
+```toml
+theme = "nord"                 # a theme id or name; else the last one picked in the menu
+font-family = "JetBrains Mono" # terminal font (default: SF Mono)
+font-size = 14                 # terminal font size in points (default: 13)
+background-opacity = 0.9       # terminal background, 0.2–1
+hide-panels = ["claude", "this-mac"]
+# panels: battery, processes, network, commands, tasks, claude, this-mac
+```
+
+Other keys and tables (`[keybindings]`, `[profiles…]` and the rest) belong to the Tauri app, and the native app ignores them for now. If `theme` names a theme the native app doesn't have, the header says so and the default theme is used.
+
+Restart neoDEX after editing the file.
+
+### Ghostty engine settings
+
+Anything Ghostty's engine understands can go in `~/Library/Application Support/neoDEX/engine.conf`, in [Ghostty's config format](https://ghostty.org/docs/config). It's applied after neoDEX's own settings, so it wins over them. For example:
+
+```
+cursor-style = bar
+scrollback-limit = 50000000
+keybind = cmd+k=clear_screen
+font-thicken = true
+```
+
+### Remembered by the app
+
+The app also remembers these between launches, in its own preferences (`com.neodex.native`):
+
+- the theme picked in the menu;
+- the last workspace;
+- terminal only;
+- the process sort;
+- the Filesystem view and dotfiles setting;
+- pinned folders;
+- saved commands.
+
+## Claude Code and Codex approvals
+
+When Claude Code or Codex asks for permission, neoDEX can show the request as a popup over the window:
+
+- **⌘↩** allows it.
+- **esc** denies it.
+
+For half a second after a popup appears, keys are ignored, so a keystroke you were already typing can't answer it. If you answer in the agent's own terminal instead, the popup closes. If neoDEX isn't running, the agent asks in its terminal as usual.
+
+To turn it on, add a `PermissionRequest` hook to `~/.claude/settings.json` (and to `~/.codex/hooks.json` for Codex) that posts to `http://127.0.0.1:47821/hooks/claude/permission` (or `/hooks/codex/permission`). The exact JSON is in [docs/integrations.md](../docs/integrations.md#claude-code-and-codex-permission-popup).
+
+Only one neoDEX can listen on port 47821. If the Tauri neoDEX is running, it gets the requests.
+
+## Files it reads and writes
+
+| Path | What |
+|---|---|
+| `~/Library/Application Support/neoDEX/neodexd.sock` | The socket the app and `neodexd` commands talk over. The folder is readable only by you. |
+| `~/Library/Application Support/neoDEX/workspaces/*.json` | Saved workspaces. |
+| `~/Library/Application Support/neoDEX/engine.conf` | Your Ghostty engine settings (optional, yours to write). |
+| `~/.config/neodex/config.toml` | Shared config file (only read). |
+| `~/Library/Application Support/com.bushidodojosoftware.get_it_done/tasks.db` | Get It Done's tasks (written when you change tasks). |
+| `~/Library/Preferences/com.neodex.native.plist` | The app's remembered settings. |
+| Your shell history and aliases | Read for the Commands panel. |
+| Files you open in file tabs | Read, and written only when you save. |
+
+### Network
+
+Most of what neoDEX shows is read on your Mac. It contacts:
+
+- **Cloudflare**, to look up your public IP;
+- **1.1.1.1**, for a TCP ping;
+- **api.anthropic.com**, for Claude usage.
+
+The approvals listener only accepts connections from your own Mac.
+
+## Environment variables
+
+| Variable | Effect |
+|---|---|
+| `NEODEX_WORKSPACE=NAME` | Open this workspace for this run, and don't change the one the window remembers. |
+| `NEODEXD_DIR=DIR` | Where `neodexd` keeps its socket and saved workspaces (default `~/Library/Application Support/neoDEX`). A different folder gives you a separate, throwaway set of workspaces. |
+| `NEODEXD_BIN=PATH` | Which `neodexd` the app runs (default: the one inside the app). |
+| `NEODEX_APPROVAL_PORT=PORT` | Listen for approvals on another port (default 47821). |
+
+## Troubleshooting
+
+**`Build GhosttyKit first (README.md)`**
+`build.sh` can't find `native/vendor/ghostty/macos/GhosttyKit.xcframework`. Do steps 1–3 of [Building](#building).
+
+**`xcode-select: error: tool 'xcodebuild' requires Xcode`**
+Your active developer folder is the Command Line Tools. Put `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` in front of the command, as the steps above do. `build.sh` already does this.
+
+**Ghostty's build fails with Zig errors**
+Check that `native/vendor/zig/zig version` prints `0.17.0`, and that the Metal toolchain is installed (step 2).
+
+**Linker errors about `neodex_…` symbols**
+Run `./build.sh`, not `swift build`, so `corelib` is rebuilt first.
+
+**The window shows an error about the background service, or new features don't work after an update**
+An older `neodexd` is still running. Stop it, which ends every shell, then reopen neoDEX:
+
+```bash
+native/build/NeoDEX.app/Contents/MacOS/neodexd stop
+```
+
+**Approval popups don't appear**
+Check that the hook is in `~/.claude/settings.json`, and that nothing else (the Tauri neoDEX, for example) holds the port:
+
+```bash
+lsof -iTCP:47821 -sTCP:LISTEN
+```
+
+**The Tasks panel says it can't find the list**
+Get It Done hasn't created its database yet. Open Get It Done once.
+
+**Claude usage says it's rate limited or signed out**
+The panel tries again on its own. If you're signed out, sign in to Claude Code in a terminal.
+
+**A full-screen program (vim, htop) looks blank after reopening**
+It comes back when it redraws, which usually happens straight away. Press a key, or resize the window. See [Status and known limits](#status-and-known-limits).
+
+**macOS says the app is damaged or can't be opened**
+It isn't signed with a Developer ID. Right-click it and choose **Open**, or rebuild it on this Mac.
+
+**Seeing the app's log**
+Run the app from a terminal, and its log lines print there:
+
+```bash
+native/build/NeoDEX.app/Contents/MacOS/NeoDEX
+```
+
+## Uninstalling
+
+1. Stop the background service. This saves and ends every shell.
+
+   ```bash
+   native/build/NeoDEX.app/Contents/MacOS/neodexd stop
+   ```
+
+2. Delete the app (and `/Applications/NeoDEX.app` if you copied it there).
+3. Optionally, delete `~/Library/Application Support/neoDEX` (saved workspaces and `engine.conf`) and `~/Library/Preferences/com.neodex.native.plist`.
+
+`~/.config/neodex/config.toml` is shared with the Tauri neoDEX, so keep it if you use that app.
+
+## Development
+
+### This folder
+
+```
+native/
+├── build.sh              builds everything into build/NeoDEX.app
+├── neodexd/              the background service and CLI (Rust)
+│   └── src/  main.rs (CLI) · server.rs (PTYs, replay, saving) · client.rs (attach)
+│             proto.rs (socket protocol) · layout.rs (workspaces, layout files) · paths.rs
+├── corelib/              C interface over ../core for Swift (Rust)
+├── app/                  the app (Swift package, macOS 13+)
+│   └── Sources/NeoDEX/
+│       App.swift            app delegate: workspaces, tabs, menus, keys
+│       MainWindow.swift     window, header, tab strip, columns
+│       TabController.swift  splits and floating panes for one tab
+│       PaneView.swift       one Ghostty surface
+│       Ghostty.swift        engine setup, config, actions, clipboard
+│       Daemon.swift         talks to neodexd
+│       Layout.swift         the workspace model
+│       SystemPanel.swift  RightColumn.swift  Files.swift  Stats.swift  SideModels.swift
+│       FileViewer.swift  TasksView.swift  Palette.swift  Sessions.swift  Approvals.swift
+│       Settings.swift  Theme.swift  Themes.swift (generated)  Panel.swift
+├── tools/themes.py       makes Themes.swift from ../src/lib/themes.ts
+└── vendor/               ghostty and zig (not in git)
+```
+
+### Build and test
+
+Debug build:
+
+```bash
+cd native && ./build.sh debug
+```
+
+`neodexd` tests:
+
+```bash
+cd native/neodexd && cargo test
+```
+
+Shared core tests:
+
+```bash
+cd core && cargo test
+```
+
+Lint the core:
+
+```bash
+cd core && cargo clippy -- -D warnings
+```
+
+Regenerate the theme list after changing `src/lib/themes.ts`:
+
+```bash
+python3 native/tools/themes.py
+```
+
+To try changes without touching your real shells, run the app against a throwaway `neodexd` folder and workspace, then stop that `neodexd` when you're done:
+
+```bash
+NEODEXD_DIR=/tmp/neodex-test NEODEX_WORKSPACE=test NEODEX_APPROVAL_PORT=47998 native/build/NeoDEX.app/Contents/MacOS/NeoDEX
+```
+
+```bash
+NEODEXD_DIR=/tmp/neodex-test native/build/NeoDEX.app/Contents/MacOS/neodexd stop
+```
+
+### Adding something from the Tauri app
+
+The Tauri app's logic lives in `../core` where possible. To use a piece of it here:
+
+1. Expose it in `corelib/src/lib.rs` as a function that takes and returns JSON strings (freed with `neodex_string_free`).
+2. Add its declaration to `app/Sources/CNeodexCore/neodex_core.h`, and call it from Swift through `Core` (in `Stats.swift`).
+
+## Status and known limits
+
+**Done**
+
+- `neodexd`: sessions, replay, workspaces, layout files, saving and bringing back.
+- Ghostty 1.4.0 built as `GhosttyKit.xcframework`.
+- The app shell, tabs, splits (with saved sizes), floating panes and session manager.
+- Every neoDEX panel: theme, System, right column, Filesystem, command palette, approvals, file viewer and TASKS.
+
+**Not yet**
+
+- The Tauri app's keybindings table and profiles.
+- The Finder service, "default terminal" and notifications.
+- Syntax colouring in the editor.
+- Moving or resizing floating panes with the mouse.
+- Several windows.
+
+**Known limits**
+
+- **Full-screen programs after reopening.** Replay sends the raw output again, so a full-screen program (vim, htop) appears once it redraws. `attach-pane` triggers a redraw with a resize. Keeping a screen per pane in `neodexd` would restore it exactly; that isn't done.
+- **Input methods.** Keys go to the engine one by one, so input methods that compose characters (Japanese, Chinese, Korean, and dead keys like ⌥E) don't work yet.
+- **Bringing a workspace back** runs each pane's command again in its folder. What the shell had in memory (unsaved history, variables, running programs) is gone, as with Zellij.
+- **Config changes** need a restart. The Tauri app picks them up as you save.
