@@ -1,5 +1,5 @@
-//! neoDEX's shared core, used by the Tauri app (`src-tauri`) and the native app
-//! (through `native/corelib`'s C interface).
+//! neoDEX's shared core, used by the legacy Tauri app (`legacy/src-tauri`) and the native app
+//! (through `corelib`'s C interface).
 
 pub mod about;
 pub mod approvals;

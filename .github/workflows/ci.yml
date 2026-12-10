@@ -7,24 +7,30 @@ on:
   workflow_dispatch:
 
 jobs:
-  # Cheap and fast: type-check and unit-test the UI on Linux for every push.
-  ui:
+  # Cheap and fast: type-check and unit-test the legacy app's UI on Linux for every push.
+  legacy-ui:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: legacy
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: legacy/package-lock.json
       - run: npm ci
       - run: npm run check
       - run: npm test
       - run: npm run build
-      - run: sh -n bin/neodex && sh -n scripts/install-cli.sh
+      - run: sh -n bin/neodex && sh -n scripts/install-cli.sh && sh -n ../build.sh
 
-  # The core is macOS-only (ioreg, pmset, system_profiler). macOS runners use private-repo
-  # minutes at 10x, so this runs on pull requests and on demand, not on every push.
-  core:
+  # The Rust parts: the shared core and the legacy backend are macOS-only (ioreg, pmset,
+  # system_profiler); neodexd is tested here too. macOS runners use private-repo minutes
+  # at 10x, so this runs on pull requests and on demand, not on every push. (The native
+  # app itself needs Ghostty built from source with Zig, so it isn't built in CI.)
+  rust:
     if: github.event_name != 'push'
     runs-on: macos-latest
     steps:
@@ -33,10 +39,19 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: legacy/package-lock.json
       - run: npm ci && npm run build   # tauri embeds dist/
+        working-directory: legacy
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: |
+            legacy/src-tauri
+            core
+            neodexd
       - run: cargo test --lib
-        working-directory: src-tauri
+        working-directory: legacy/src-tauri
+      - run: cargo test
+        working-directory: core
+      - run: cargo test
+        working-directory: neodexd

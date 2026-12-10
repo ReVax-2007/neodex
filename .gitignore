@@ -1,15 +1,20 @@
-node_modules/
-dist/
-src-tauri/target/
-src-tauri/gen/
 .DS_Store
 *.log
-.vite/
-.impeccable/hook.cache.json
 .claude/settings.local.json
-native/neodexd/target/
-native/vendor/
+
+# Native app
+build/
 native/build/
-native/app/.build/
-native/corelib/target/
+app/.build/
+neodexd/target/
+corelib/target/
 core/target/
+vendor/
+
+# Legacy (Tauri) app
+legacy/node_modules/
+legacy/dist/
+legacy/src-tauri/target/
+legacy/src-tauri/gen/
+legacy/.vite/
+legacy/.impeccable/hook.cache.json
