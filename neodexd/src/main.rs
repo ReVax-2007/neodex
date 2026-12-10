@@ -20,6 +20,8 @@ const HELP: &str = "neodexd: shells that outlive neoDEX, in workspaces you can b
   neodexd forget NAME                 delete a saved workspace
   neodexd rename NAME NEW
   neodexd layout-check FILE           check a layout file
+  neodexd highlight [on|off]          colour IPs, URLs, errors… in pane output
+                                      (rules: ~/.config/neodex/highlight.toml)
   neodexd serve                       run the daemon (started for you when needed)
   neodexd stop                        save everything, end every shell, stop the daemon
 
@@ -111,6 +113,27 @@ fn run(args: &[String]) -> Result<u8, String> {
             let ws = read_layout(&name()?)?;
             let panes: usize = ws.tabs.clone().iter_mut().map(|t| layout::slots_mut(t).len()).sum();
             println!("OK: {} tab{}, {} pane{}", ws.tabs.len(), plural(ws.tabs.len()), panes, plural(panes));
+        }
+        Some("highlight") => {
+            let dir = paths::default_dir();
+            let flag = paths::highlight_flag(&dir);
+            match args.get(1).map(String::as_str) {
+                Some("on") => {
+                    paths::prepare(&dir).map_err(|e| e.to_string())?;
+                    std::fs::write(&flag, "").map_err(|e| e.to_string())?;
+                }
+                Some("off") => match std::fs::remove_file(&flag) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+                    _ => {}
+                },
+                None => {}
+                Some(_) => return Err("highlight on, off, or nothing to see which".into()),
+            }
+            println!("Output highlighting is {}", if flag.exists() { "on" } else { "off" });
+            let (_, problems) = neodexd::highlight::Rules::load(&paths::home().join(".config/neodex/highlight.toml"));
+            for p in problems {
+                eprintln!("highlight.toml: {p}");
+            }
         }
         Some("stop") => match client::connect(&paths::default_dir()) {
             Ok(s) => {

@@ -3,6 +3,7 @@
 //! See README.md.
 
 pub mod client;
+pub mod highlight;
 pub mod layout;
 pub mod paths;
 pub mod procinfo;

@@ -1,0 +1,318 @@
+// SSH hosts, editing files on them, broadcasting a command to several panes, and command
+// forms: the features borrowed from Ashy Terminal. The palette and Shell menu use these.
+
+import AppKit
+
+/// A value, or a message saying why there isn't one.
+enum Outcome { case ok(String), failed(String) }
+
+// MARK: SSH hosts
+
+enum SSHHosts {
+    /// Hosts named in ~/.ssh/config (and the files it includes), without wildcard patterns,
+    /// then hosts connected to by hand, most recent first.
+    static func all() -> [String] {
+        var seen = Set<String>()
+        return (configured() + recent).filter { seen.insert($0).inserted }
+    }
+
+    static func configured() -> [String] {
+        var hosts: [String] = []
+        var visited = Set<String>()
+        read(NSHomeDirectory() + "/.ssh/config", into: &hosts, visited: &visited)
+        return hosts
+    }
+
+    private static func read(_ path: String, into hosts: inout [String], visited: inout Set<String>) {
+        guard visited.insert(path).inserted, visited.count < 32,
+              let text = try? String(contentsOfFile: path, encoding: .utf8) else { return }
+        for raw in text.split(whereSeparator: \.isNewline) {
+            let words = raw.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "=" }).map(String.init)
+            guard let key = words.first?.lowercased(), !key.hasPrefix("#") else { continue }
+            if key == "host" {
+                hosts += words.dropFirst().filter { !$0.contains(where: { "*?!".contains($0) }) }
+            } else if key == "include" {
+                for pattern in words.dropFirst() {
+                    let full = pattern.hasPrefix("/") ? pattern
+                        : pattern.hasPrefix("~") ? NSHomeDirectory() + pattern.dropFirst()
+                        : NSHomeDirectory() + "/.ssh/" + pattern
+                    for file in glob(full) { read(file, into: &hosts, visited: &visited) }
+                }
+            }
+        }
+    }
+
+    private static func glob(_ pattern: String) -> [String] {
+        var g = glob_t()
+        defer { globfree(&g) }
+        guard Darwin.glob(pattern, 0, nil, &g) == 0 else { return [] }
+        return (0..<Int(g.gl_matchc)).compactMap { g.gl_pathv[$0].map { String(cString: $0) } }
+    }
+
+    /// Hosts typed into "Connect to SSH host…", most recent first.
+    static var recent: [String] { UserDefaults.standard.stringArray(forKey: "sshRecent") ?? [] }
+
+    static func remember(_ host: String) {
+        let list = [host] + recent.filter { $0 != host }
+        UserDefaults.standard.set(Array(list.prefix(12)), forKey: "sshRecent")
+    }
+
+    /// `[user@]host[:port]` as ssh arguments, or nil if it doesn't look like a host.
+    static func arguments(_ spec: String) -> [String]? {
+        let s = spec.trimmingCharacters(in: .whitespaces)
+        guard !s.isEmpty, !s.hasPrefix("-"), !s.contains(where: { $0.isWhitespace || "'\"`$;&|<>\\".contains($0) }) else { return nil }
+        if let colon = s.lastIndex(of: ":"), s.filter({ $0 == ":" }).count == 1, let port = Int(s[s.index(after: colon)...]) {
+            return ["-p", String(port), String(s[..<colon])]
+        }
+        return [s]
+    }
+}
+
+// MARK: Editing a file on an SSH host
+
+/// Copies a remote file here to edit it, and back on save, with scp. Uses your ssh config,
+/// keys and agent; a host that asks for a password can't be used (there's no terminal).
+enum RemoteFiles {
+    struct Copy {
+        let host: String
+        let path: String
+        var spec: String { "\(host):\(path)" }
+    }
+
+    private static func scp(_ args: [String]) -> String? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/scp")
+        p.arguments = ["-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"] + args
+        let err = Pipe()
+        p.standardError = err
+        p.standardOutput = FileHandle.nullDevice
+        do { try p.run() } catch { return error.localizedDescription }
+        let data = err.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard p.terminationStatus != 0 else { return nil }
+        let msg = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return msg.isEmpty ? "scp exited with \(p.terminationStatus)" : msg
+    }
+
+    /// Download `host:path` into a private temporary folder; the local path, or why not.
+    static func fetch(_ c: Copy, done: @escaping @MainActor (Outcome) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("neoDEX-remote/\(UUID().uuidString)", isDirectory: true)
+            let result: Outcome
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                let local = dir.appendingPathComponent((c.path as NSString).lastPathComponent.isEmpty ? "file" : (c.path as NSString).lastPathComponent).path
+                // scp's remote path is read by the remote shell: quote it.
+                if let e = scp(["\(c.host):\(shellQuote(c.path))", local]) { result = .failed(e) } else { result = .ok(local) }
+            } catch {
+                result = .failed(error.localizedDescription)
+            }
+            DispatchQueue.main.async { MainActor.assumeIsolated { done(result) } }
+        }
+    }
+
+    /// Upload `local` back to where it came from; nil, or why not.
+    static func push(_ local: String, to c: Copy, done: @escaping @MainActor (String?) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let e = scp([local, "\(c.host):\(shellQuote(c.path))"])
+            DispatchQueue.main.async { MainActor.assumeIsolated { done(e) } }
+        }
+    }
+
+    /// `host:/path` (or `host:path`, relative to the remote home folder).
+    static func parse(_ spec: String) -> Copy? {
+        let s = spec.trimmingCharacters(in: .whitespaces)
+        guard let colon = s.firstIndex(of: ":"), colon != s.startIndex else { return nil }
+        let host = String(s[..<colon]), path = String(s[s.index(after: colon)...])
+        guard SSHHosts.arguments(host) != nil, !path.isEmpty else { return nil }
+        return Copy(host: host, path: path)
+    }
+}
+
+// MARK: Command forms
+
+/// A fill-in form that builds a command line. In the template, `{Label}` or
+/// `{Label=default}` is a field (its value is shell-quoted), and `[ … ]` is left out when
+/// any field inside it is empty.
+struct CommandForm {
+    let name: String
+    let template: String
+
+    static let builtin: [CommandForm] = [
+        CommandForm(name: "Find files by name", template: "find {Folder=.} -name {Name pattern=*.txt}[ -mtime -{Changed in the last N days}]"),
+        CommandForm(name: "Find text in files", template: "grep -rn[ --include={Only files matching}] {Text} {Folder=.}"),
+        CommandForm(name: "Compress a folder (tar.gz)", template: "tar -czf {Archive=archive.tar.gz} {Folder}"),
+        CommandForm(name: "Extract an archive", template: "tar -xf {Archive}[ -C {Into folder}]"),
+        CommandForm(name: "Zip files", template: "zip -r {Zip file=archive.zip} {Files or folder}"),
+        CommandForm(name: "Disk usage of a folder", template: "du -sh {Folder=.}"),
+        CommandForm(name: "What's listening on a port", template: "lsof -nP -iTCP:{Port} -sTCP:LISTEN"),
+        CommandForm(name: "Copy files to an SSH host", template: "scp -r {Local files} {Host}:{Remote folder=~}"),
+        CommandForm(name: "Sync a folder to an SSH host (rsync)", template: "rsync -avh --progress {Local folder}/ {Host}:{Remote folder}"),
+        CommandForm(name: "Forward a port from an SSH host", template: "ssh -N -L {Local port}:localhost:{Remote port} {Host}"),
+        CommandForm(name: "Follow a log file", template: "tail -n {Lines=100} -f {File}"),
+        CommandForm(name: "Recent system log", template: "log show --last {How long=10m}[ --predicate {Predicate}]"),
+        CommandForm(name: "Git: commits touching a file", template: "git log --oneline --follow -- {File}"),
+        CommandForm(name: "Docker: shell in a container", template: "docker exec -it {Container} {Shell=sh}"),
+        CommandForm(name: "Kill what's on a port", template: "lsof -ti tcp:{Port} | xargs kill"),
+    ]
+
+    /// Your forms from ~/.config/neodex/forms.toml, then the built-in ones.
+    static func all() -> [CommandForm] { user() + builtin }
+
+    /// `[[form]]` tables with `name = "…"` and `command = "…"`.
+    static func user() -> [CommandForm] {
+        guard let text = try? String(contentsOfFile: NSHomeDirectory() + "/.config/neodex/forms.toml", encoding: .utf8) else { return [] }
+        var forms: [CommandForm] = []
+        var name: String?, command: String?
+        func flush() {
+            if let n = name, let c = command { forms.append(CommandForm(name: n, template: c)) }
+            name = nil; command = nil
+        }
+        for raw in text.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line == "[[form]]" { flush(); continue }
+            guard let eq = line.firstIndex(of: "="), !line.hasPrefix("#") else { continue }
+            let key = line[..<eq].trimmingCharacters(in: .whitespaces)
+            var v = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+            guard let q = v.first, q == "\"" || q == "'", v.count >= 2, v.last == q else { continue }
+            v = String(v.dropFirst().dropLast())
+            if q == "\"" { v = v.replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\") }
+            if key == "name" { name = v } else if key == "command" { command = v }
+        }
+        flush()
+        return forms
+    }
+
+    struct Field { let label: String; let initial: String }
+
+    var fields: [Field] {
+        var out: [Field] = [], seen = Set<String>()
+        var rest = Substring(template)
+        while let open = rest.firstIndex(of: "{"), let close = rest[open...].firstIndex(of: "}") {
+            let inner = rest[rest.index(after: open)..<close]
+            let parts = inner.split(separator: "=", maxSplits: 1).map(String.init)
+            if let label = parts.first, seen.insert(label).inserted {
+                out.append(Field(label: label, initial: parts.count > 1 ? parts[1] : ""))
+            }
+            rest = rest[rest.index(after: close)...]
+        }
+        return out
+    }
+
+    /// The command line for these values (by label), or the label of a required field left empty.
+    func build(_ values: [String: String]) -> Outcome {
+        func fill(_ s: Substring) -> String? {
+            var out = "", rest = s
+            while let open = rest.firstIndex(of: "{"), let close = rest[open...].firstIndex(of: "}") {
+                out += rest[..<open]
+                let label = String(rest[rest.index(after: open)..<close].split(separator: "=", maxSplits: 1).first ?? "")
+                let v = values[label, default: ""]
+                if v.isEmpty { return nil }
+                // A leading ~/ stays unquoted, so the shell still expands it.
+                out += v == "~" ? "~" : v.hasPrefix("~/") ? "~/" + shellQuote(String(v.dropFirst(2))) : shellQuote(v)
+                rest = rest[rest.index(after: close)...]
+            }
+            return out + rest
+        }
+        var out = "", rest = Substring(template)
+        while let open = rest.firstIndex(of: "["), let close = rest[open...].firstIndex(of: "]") {
+            guard let head = fill(rest[..<open]) else { return .failed(firstEmpty(rest[..<open], values)) }
+            out += head + (fill(rest[rest.index(after: open)..<close]) ?? "")
+            rest = rest[rest.index(after: close)...]
+        }
+        guard let tail = fill(rest) else { return .failed(firstEmpty(rest, values)) }
+        return .ok(out + tail)
+    }
+
+    private func firstEmpty(_ s: Substring, _ values: [String: String]) -> String {
+        CommandForm(name: "", template: String(s)).fields.first { values[$0.label, default: ""].isEmpty }?.label ?? ""
+    }
+}
+
+// MARK: Dialogs
+
+@MainActor
+enum Dialogs {
+    /// One line of text, or nil if cancelled.
+    static func ask(_ title: String, _ info: String, placeholder: String = "", initial: String = "", button: String = "OK") -> String? {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = info
+        a.addButton(withTitle: button)
+        a.addButton(withTitle: "Cancel")
+        let f = NSTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
+        f.placeholderString = placeholder
+        f.stringValue = initial
+        a.accessoryView = f
+        a.window.initialFirstResponder = f
+        guard a.runModal() == .alertFirstButtonReturn else { return nil }
+        return f.stringValue.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// A form's values by label, or nil if cancelled.
+    static func fill(_ form: CommandForm, values: [String: String] = [:]) -> [String: String]? {
+        let a = NSAlert()
+        a.messageText = form.name
+        a.informativeText = "The command is typed into the terminal for you to check, then press Return. Fields in [brackets] may be left empty: \(form.template)"
+        a.addButton(withTitle: "Type It")
+        a.addButton(withTitle: "Cancel")
+        let grid = NSGridView()
+        grid.rowSpacing = 6
+        var inputs: [(String, NSTextField)] = []
+        for f in form.fields {
+            let label = NSTextField(labelWithString: f.label)
+            let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 22))
+            input.stringValue = values[f.label] ?? f.initial
+            input.widthAnchor.constraint(equalToConstant: 260).isActive = true
+            grid.addRow(with: [label, input])
+            inputs.append((f.label, input))
+        }
+        grid.column(at: 0).xPlacement = .trailing
+        grid.frame.size = grid.fittingSize
+        a.accessoryView = grid
+        a.window.initialFirstResponder = inputs.first?.1
+        guard a.runModal() == .alertFirstButtonReturn else { return nil }
+        return Dictionary(uniqueKeysWithValues: inputs.map { ($0.0, $0.1.stringValue.trimmingCharacters(in: .whitespaces)) })
+    }
+
+    /// A command line and the panes to type it into, or nil if cancelled.
+    static func broadcast(panes: [(id: UInt32, label: String, checked: Bool)], last: String) -> (text: String, panes: [UInt32], run: Bool)? {
+        let a = NSAlert()
+        a.messageText = "Broadcast to panes"
+        a.informativeText = "Type a command once; it goes to every pane you tick."
+        a.addButton(withTitle: "Send")
+        a.addButton(withTitle: "Cancel")
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
+        field.placeholderString = "Command"
+        field.stringValue = last
+        field.widthAnchor.constraint(equalToConstant: 360).isActive = true
+        stack.addArrangedSubview(field)
+        let run = NSButton(checkboxWithTitle: "Press Return after it (run it)", target: nil, action: nil)
+        run.state = .on
+        stack.addArrangedSubview(run)
+        let boxes = panes.map { p -> (UInt32, NSButton) in
+            let b = NSButton(checkboxWithTitle: p.label, target: nil, action: nil)
+            b.state = p.checked ? .on : .off
+            stack.addArrangedSubview(b)
+            return (p.id, b)
+        }
+        stack.frame.size = stack.fittingSize
+        a.accessoryView = stack
+        a.window.initialFirstResponder = field
+        guard a.runModal() == .alertFirstButtonReturn else { return nil }
+        let chosen = boxes.filter { $0.1.state == .on }.map(\.0)
+        return (field.stringValue, chosen, run.state == .on)
+    }
+
+    static func tell(_ title: String, _ info: String) {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = info
+        a.runModal()
+    }
+}

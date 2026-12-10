@@ -15,11 +15,12 @@ final class Daemon {
         return exe.deletingLastPathComponent().appendingPathComponent("neodexd").path
     }()
 
-    static var socketPath: String {
-        let env = ProcessInfo.processInfo.environment
-        let dir = env["NEODEXD_DIR"] ?? (NSHomeDirectory() + "/Library/Application Support/neoDEX")
-        return dir + "/neodexd.sock"
+    static var dir: String {
+        ProcessInfo.processInfo.environment["NEODEXD_DIR"] ?? (NSHomeDirectory() + "/Library/Application Support/neoDEX")
     }
+    static var socketPath: String { dir + "/neodexd.sock" }
+    /// While this file exists, panes colour their output (`neodexd highlight`).
+    static var highlightFlag: String { dir + "/highlight" }
 
     private var fd: Int32 = -1
     private var buffer = Data()
@@ -162,9 +163,11 @@ final class Daemon {
         try decode(request("create", ["name": name, "cwd": cwd]))
     }
     func resurrect(_ name: String) throws -> Workspace { try decode(request("resurrect", ["name": name])) }
-    func spawn(_ name: String, cwd: String?) throws -> UInt32 {
+    /// A new pane in `cwd`; `run` is typed into its shell once it starts.
+    func spawn(_ name: String, cwd: String?, run: String? = nil) throws -> UInt32 {
         var f: [String: Any] = ["name": name]
         if let cwd { f["cwd"] = cwd }
+        if let run { f["run"] = run }
         return try decode(request("spawn", f))
     }
     func setLayout(_ name: String, _ ws: Workspace) throws {

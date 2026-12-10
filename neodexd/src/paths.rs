@@ -27,6 +27,11 @@ pub fn saved(dir: &Path, name: &str) -> PathBuf {
     saved_dir(dir).join(format!("{name}.json"))
 }
 
+/// While this file exists, `attach-pane` colours output (see `highlight`).
+pub fn highlight_flag(dir: &Path) -> PathBuf {
+    dir.join("highlight")
+}
+
 /// Create the folders, readable only by you (the socket gives control of your shells).
 pub fn prepare(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(saved_dir(dir))?;

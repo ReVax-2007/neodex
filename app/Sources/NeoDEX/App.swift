@@ -349,6 +349,104 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         newTab(id: spawn(in: dir))
     }
 
+    /// A tab whose shell runs `command` (it stays a shell when the command ends).
+    private func newTab(running command: String, in dir: String? = nil) {
+        do {
+            newTab(id: try daemon.spawn(name, cwd: dir ?? NSHomeDirectory(), run: command))
+        } catch {
+            ui.notice = "Couldn't open a tab: \(error)"
+        }
+    }
+
+    // MARK: SSH, broadcast, forms, highlighting
+
+    private func connectSSH(_ host: String) {
+        guard let args = SSHHosts.arguments(host) else { ui.notice = "\"\(host)\" doesn't look like an SSH host"; return }
+        if !SSHHosts.configured().contains(host) { SSHHosts.remember(host) }
+        newTab(running: "ssh " + args.map(shellQuote).joined(separator: " "))
+    }
+
+    @objc func connectSSHAction(_ sender: Any?) {
+        guard let host = Dialogs.ask("Connect to an SSH host", "A host from ~/.ssh/config, or user@host, or user@host:port. It opens in a new tab.",
+                                     placeholder: "user@example.com", button: "Connect"), !host.isEmpty else { return }
+        connectSSH(host)
+    }
+
+    private func editRemote(host: String?) {
+        let prompt = host.map { "A file on \($0), like /etc/hosts or ~/notes.txt." } ?? "host:/path/to/file, like web:/etc/nginx/nginx.conf."
+        guard var spec = Dialogs.ask("Edit a file over SSH", prompt + " It's copied here, and copied back each time you save (⌘S). The host must let you in with a key, not a password.",
+                                     placeholder: host == nil ? "host:/path" : "/path", button: "Open"), !spec.isEmpty else { return }
+        if let host { spec = host + ":" + spec }
+        guard var copy = RemoteFiles.parse(spec) else { ui.notice = "\"\(spec)\" isn't host:/path"; return }
+        // scp reads ~ itself only unquoted; ~/x is relative to the remote home anyway.
+        if copy.path.hasPrefix("~/") { copy = RemoteFiles.Copy(host: copy.host, path: String(copy.path.dropFirst(2))) }
+        ui.notice = "Copying \(copy.spec)…"
+        RemoteFiles.fetch(copy) { [weak self] result in
+            guard let self else { return }
+            if self.ui.notice.hasPrefix("Copying") { self.ui.notice = "" }
+            switch result {
+            case .ok(let local): self.files.open(local, remote: copy)
+            case .failed(let e): Dialogs.tell("Couldn't copy \(copy.spec)", e)
+            }
+        }
+    }
+
+    private var lastBroadcast = ""
+
+    @objc func broadcastAction(_ sender: Any?) {
+        var list: [(id: UInt32, label: String, checked: Bool)] = []
+        for (t, tab) in tabs.enumerated() {
+            let title = ui.tabs.indices.contains(t) ? ui.tabs[t].title : ""
+            for (i, p) in tab.panes.enumerated() {
+                let label = "Tab \(t + 1)" + (tab.panes.count > 1 ? ", pane \(i + 1)" : "") + (title.isEmpty ? "" : ": \(title)")
+                list.append((p.id, label, true))
+            }
+        }
+        guard !list.isEmpty, let b = Dialogs.broadcast(panes: list, last: lastBroadcast), !b.text.isEmpty else { return }
+        lastBroadcast = b.text
+        var failed: [String] = []
+        for id in b.panes {
+            // ⌃E ⌃U clears what's already typed at the prompt, as a palette command does.
+            do { try daemon.input(id, b.run ? "\u{05}\u{15}\(b.text)\r" : b.text) } catch { failed.append("pane \(id): \(error)") }
+        }
+        if !failed.isEmpty { ui.notice = "Broadcast didn't reach " + failed.joined(separator: "; ") }
+    }
+
+    private func runForm(_ form: CommandForm) {
+        var values: [String: String] = [:]
+        while let v = Dialogs.fill(form, values: values) {
+            switch form.build(v) {
+            case .ok(let line):
+                if let e = run(line, insert: true) { ui.notice = e }
+                return
+            case .failed(let label):
+                values = v
+                Dialogs.tell("\(label) is needed", "Fill it in, or cancel.")
+            }
+        }
+    }
+
+    private var highlighting: Bool { FileManager.default.fileExists(atPath: Daemon.highlightFlag) }
+
+    private func setHighlighting(_ on: Bool) {
+        if on {
+            FileManager.default.createFile(atPath: Daemon.highlightFlag, contents: Data())
+        } else {
+            try? FileManager.default.removeItem(atPath: Daemon.highlightFlag)
+        }
+    }
+
+    /// Open one of neoDEX's config files in a file tab, creating it from `starter` if missing.
+    private func editConfig(_ name: String, starter: String) {
+        let dir = NSHomeDirectory() + "/.config/neodex"
+        let path = dir + "/" + name
+        if !FileManager.default.fileExists(atPath: path) {
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: path, contents: Data(starter.utf8))
+        }
+        files.open(path)
+    }
+
     private func newTab(id: UInt32?) {
         guard let id else { return }
         change(placing: id) { w in
@@ -503,7 +601,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             PaletteItem(label: "Toggle fullscreen", hint: "⌃⌘F") { [weak self] in self?.toggleFullScreen() },
             PaletteItem(label: "Show tasks") { [weak self] in self?.files.tasksShown = true },
             PaletteItem(label: "Sessions: switch, new, rename", hint: "⇧⌘S") { [weak self] in self?.showSessions(nil) },
+            PaletteItem(label: "SSH: connect to a host…", hint: "⇧⌘K") { [weak self] in self?.connectSSHAction(nil) },
+            PaletteItem(label: "Edit a file over SSH…") { [weak self] in self?.editRemote(host: nil) },
+            PaletteItem(label: "Broadcast a command to panes…", hint: "⌥⌘B") { [weak self] in self?.broadcastAction(nil) },
+            PaletteItem(label: highlighting ? "Output highlighting: turn off" : "Output highlighting: turn on", hint: highlighting ? "on" : "off") { [weak self] in
+                guard let self else { return }
+                self.setHighlighting(!self.highlighting)
+            },
+            PaletteItem(label: "Edit output highlighting rules") { [weak self] in self?.editConfig("highlight.toml", starter: highlightStarter) },
+            PaletteItem(label: "Edit command forms") { [weak self] in self?.editConfig("forms.toml", starter: formsStarter) },
         ]
+        for host in SSHHosts.all() {
+            list.append(PaletteItem(label: "SSH: \(host)", hint: SSHHosts.configured().contains(host) ? "ssh config" : "recent") { [weak self] in self?.connectSSH(host) })
+            list.append(PaletteItem(label: "Edit a file on \(host)…") { [weak self] in self?.editRemote(host: host) })
+        }
+        list += CommandForm.all().map { f in
+            PaletteItem(label: "Form: \(f.name)", hint: f.template.count > 40 ? String(f.template.prefix(39)) + "…" : f.template) { [weak self] in self?.runForm(f) }
+        }
         list += ui.tabs.enumerated().map { i, t in
             PaletteItem(label: "Go to tab \(i + 1): \(t.title)", hint: i < 9 ? "⌘\(i + 1)" : nil) { [weak self] in self?.selectTab(i) }
         }
@@ -589,6 +703,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             item("New Floating Pane", #selector(newFloatingPane(_:)), "f", [.command, .option]),
             item("Show or Hide Floating Panes", #selector(toggleFloatingPanes(_:)), "f", [.command, .shift]),
             .separator(),
+            item("Connect to SSH Host…", #selector(connectSSHAction(_:)), "k", [.command, .shift]),
+            item("Broadcast to Panes…", #selector(broadcastAction(_:)), "b", [.command, .option]),
+            .separator(),
             item("Close Pane or File", #selector(closePaneAction(_:)), "w"),
         ])
         menu("View", [
@@ -605,3 +722,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         NSApp.mainMenu = main
     }
 }
+
+private let highlightStarter = """
+# Output highlighting rules for neoDEX (turn it on in the command palette, or: neodexd highlight on).
+# Your rules come before the built-in ones (IPs, URLs, UUIDs, errors, warnings, ping, git…).
+# Changes apply to panes opened afterwards.
+#
+# builtin = false        # uncomment to use only your rules
+#
+# [[rule]]
+# pattern = '\\bprod-[a-z0-9-]+'   # a regular expression (single quotes: no escaping)
+# color = "magenta"                # black red green yellow blue magenta cyan white, or bright-red etc.
+"""
+
+private let formsStarter = """
+# Command forms for neoDEX's palette (Form: …). In a command, {Label} or {Label=default} is a
+# field (its value is shell-quoted), and [ … ] is left out when a field inside it is empty.
+#
+# [[form]]
+# name = "Restart a service on a host"
+# command = "ssh {Host} sudo systemctl restart {Service}[ && journalctl -u {Service again} -n 20]"
+"""

@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::highlight::{Highlighter, Rules};
 use crate::paths;
 use crate::proto::{self, Hello, Reply, Request};
 
@@ -136,6 +137,8 @@ pub fn attach_pane(dir: &Path, exe: &Path, pane: u32) -> io::Result<i32> {
     let (mut r, w) = attach(connect_or_start(dir, exe)?, pane, cols, rows)?;
     let _raw = RawMode::enable();
     let mut out = io::stdout().lock();
+    let (rules, _) = Rules::load(&paths::home().join(".config/neodex/highlight.toml"));
+    let mut hl = Highlighter::new(rules, paths::highlight_flag(dir));
     // Start from a clean screen: whatever ran before us (macOS `login` prints "Last login")
     // isn't part of the pane, whose own output is replayed next.
     // SAFETY: isatty on stdout.
@@ -180,7 +183,7 @@ pub fn attach_pane(dir: &Path, exe: &Path, pane: u32) -> io::Result<i32> {
     loop {
         match proto::read_frame(&mut r) {
             Ok((proto::OUTPUT, data)) => {
-                out.write_all(&data)?;
+                out.write_all(&hl.process(&data))?;
                 out.flush()?;
             }
             Ok((proto::EXIT, data)) => {

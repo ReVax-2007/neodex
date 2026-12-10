@@ -349,6 +349,8 @@ NEODEX_WORKSPACE=api build/neoDEX.app/Contents/MacOS/NeoDEX
 | ⇧⌘D | Split down |
 | ⌥⌘F | New floating pane |
 | ⇧⌘F | Show or hide floating panes |
+| ⇧⌘K | Connect to an SSH host, in a new tab |
+| ⌥⌘B | Broadcast a command to several panes |
 | ⌘] / ⌘[ | Next / previous pane |
 | ⌘W | Close the pane (ends its shell; asks first if a program is running in it), or close the open file |
 | ⌘1 – ⌘9 | Go to tab 1–9 |
@@ -387,6 +389,42 @@ Type to filter, use ↑ ↓ to choose, ↩ to run and esc to close. The palette 
 - **Commands:** your saved commands, aliases and most-used commands ("Run: …"), which run in the focused pane.
 - **Folders:** pinned and frequent folders. "cd …" runs in the focused pane, and "New tab in …" opens a tab there.
 - **Apps:** "Open ~/code in Visual Studio Code", and the same for the other apps you have.
+- **SSH:** "SSH: web" for each host, and "Edit a file on web…". See [SSH, broadcast, forms and highlighting](#ssh-broadcast-forms-and-highlighting).
+- **Forms:** "Form: Find files by name" and the other command forms.
+- **Output highlighting:** turn it on or off, and edit its rules.
+
+### SSH, broadcast, forms and highlighting
+
+These tools came from [Ashy Terminal](https://github.com/big-comm/ashyterm).
+
+**SSH hosts.** The palette lists every host in `~/.ssh/config` (and files it `Include`s; wildcard patterns are skipped) as "SSH: NAME", plus hosts you've connected to by hand. Choosing one opens a new tab that runs `ssh NAME`; when ssh ends, the tab is a local shell again. ⇧⌘K (Shell → Connect to SSH Host…) takes `host`, `user@host` or `user@host:port`.
+
+**Editing a file over SSH.** "Edit a file on HOST…" (or "Edit a file over SSH…" with `host:/path`) copies the file here with `scp`, opens it in a file tab labelled with the host, and copies it back each time you save (⌘S). If the upload fails, the tab stays marked unsaved and says why; ⌘S tries again. It uses your ssh config, keys and agent. A host that asks for a password can't be used this way, because there's no terminal to type it in.
+
+**Broadcast.** ⌥⌘B (Shell → Broadcast to Panes…) asks for a command and lists every pane with a checkbox. The command is typed into each ticked pane, replacing anything already typed at its prompt. "Press Return after it" runs it; untick it to only type it.
+
+**Command forms.** "Form: …" in the palette opens a small form; filling it in builds a command and types it into the focused pane, where you check it and press Return. Built-in forms cover finding files and text, tar and zip, disk usage, ports, scp, rsync, ssh port forwarding, logs, git and docker. Add your own in `~/.config/neodex/forms.toml` (the palette's "Edit command forms" creates it with an example):
+
+```toml
+[[form]]
+name = "Restart a service on a host"
+command = "ssh {Host} sudo systemctl restart {Service}[ && journalctl -u {Unit to show} -n 20]"
+```
+
+In a command, `{Label}` or `{Label=default}` is a field, and its value is shell-quoted (a leading `~/` stays unquoted so the shell expands it). A part in `[ … ]` is left out when a field inside it is empty.
+
+**Output highlighting.** Off until you turn it on in the palette ("Output highlighting: turn on") or with `neodexd highlight on`. It colours errors and failures red, warnings yellow, ok/success green, URLs blue, UUIDs magenta and IP and MAC addresses cyan, plus ping times, `git status` lines and systemctl or docker states. It works in every pane, including over ssh, with no change to your shell's config. It's done by the `neodexd attach-pane` relay each pane runs through, so it only touches plain text a program left in the default colour, never escape sequences, and nothing while a full-screen program (vim, htop) is open. Turning it on or off applies to open panes within half a second.
+
+Your own rules go in `~/.config/neodex/highlight.toml`, before the built-in ones ("Edit output highlighting rules" creates it). They're read when a pane opens:
+
+```toml
+builtin = true                    # false: only your rules
+[[rule]]
+pattern = '\bprod-[a-z0-9-]+'    # a regular expression
+color = "magenta"                 # black red green yellow blue magenta cyan white, or bright-…
+```
+
+`neodexd highlight` reports any rule that doesn't load. Rules match English output, so a program that prints in another language gets fewer colours.
 
 ### System panel (left)
 
@@ -600,6 +638,7 @@ neodexd resurrect NAME              bring a saved workspace back
 neodexd forget NAME                 delete a saved workspace
 neodexd rename NAME NEW
 neodexd layout-check FILE           check a layout file
+neodexd highlight [on|off]          colour IPs, URLs, errors… in pane output
 neodexd serve                       run the daemon (started for you when needed)
 neodexd stop                        save everything, end every shell, stop the daemon
 ```

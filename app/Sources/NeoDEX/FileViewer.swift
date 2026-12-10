@@ -26,7 +26,11 @@ final class FileDoc: NSObject, ObservableObject, NSTextViewDelegate {
     enum Mode { case loading, text, image(NSImage), unsupported }
 
     let path: String
+    /// Set when this is a local copy of a file on an SSH host: saving uploads it back.
+    var remote: RemoteFiles.Copy?
     var name: String { (path as NSString).lastPathComponent }
+    /// Where the file lives, for the header: `host:path` for a remote copy.
+    var location: String { remote?.spec ?? path }
     var ext: String { (path as NSString).pathExtension.lowercased() }
     var isMarkdown: Bool { markdownExtensions.contains(ext) }
 
@@ -191,6 +195,20 @@ final class FileDoc: NSObject, ObservableObject, NSTextViewDelegate {
         diskStamp = Self.modified(path)
         dirty = textView.string != saved
         note = ""
+        if let remote {
+            note = "Uploading to \(remote.host)…"
+            RemoteFiles.push(path, to: remote) { [weak self] err in
+                guard let self else { return }
+                // A failed upload leaves the edit saved here but not there: say so, keep it marked.
+                if let err {
+                    self.note = "Saved here, but not uploaded to \(remote.host): \(err). Press ⌘S to try again."
+                    self.saved = ""
+                    self.dirty = true
+                } else if self.note.hasPrefix("Uploading") {
+                    self.note = ""
+                }
+            }
+        }
         return !dirty
     }
 
@@ -243,9 +261,11 @@ final class OpenFiles: ObservableObject {
         return ui.config.fontFamily.flatMap { NSFont(name: $0, size: size) } ?? .monospacedSystemFont(ofSize: size, weight: .regular)
     }
 
-    func open(_ path: String) {
+    func open(_ path: String, remote: RemoteFiles.Copy? = nil) {
         if !docs.contains(where: { $0.path == path }) {
-            docs.append(FileDoc(path: path, palette: ui.palette, font: editorFont))
+            let doc = FileDoc(path: path, palette: ui.palette, font: editorFont)
+            doc.remote = remote
+            docs.append(doc)
         }
         active = path
     }
@@ -295,7 +315,7 @@ struct FileTabButton: View {
         let active = files.active == doc.path
         HStack(spacing: 8) {
             Image(systemName: "doc.text").font(.system(size: 10))
-            Text(doc.name).lineLimit(1).truncationMode(.middle)
+            Text(doc.remote.map { "\(doc.name) (\($0.host))" } ?? doc.name).lineLimit(1).truncationMode(.middle)
             if doc.dirty { Circle().fill(p.warn).frame(width: 6, height: 6).accessibilityLabel("unsaved") }
             Button { files.close(doc.path) } label: {
                 Image(systemName: "xmark").font(.system(size: 8, weight: .semibold))
@@ -315,7 +335,7 @@ struct FileTabButton: View {
         .contentShape(Rectangle())
         .onTapGesture { files.active = doc.path }
         .onHover { hover = $0 }
-        .help(doc.path)
+        .help(doc.location)
     }
 }
 
@@ -329,7 +349,7 @@ struct FileViewerView: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 HStack(spacing: 10) {
-                    Text(doc.path).font(Type.mono(Type.meta)).foregroundColor(p.muted)
+                    Text(doc.location).font(Type.mono(Type.meta)).foregroundColor(p.muted)
                         .lineLimit(1).truncationMode(.head).textSelection(.enabled)
                     if doc.dirty {
                         Text("UNSAVED").font(Type.ui(Type.label)).tracking(1).foregroundColor(p.warn)
