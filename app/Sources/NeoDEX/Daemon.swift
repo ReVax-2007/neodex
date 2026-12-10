@@ -128,7 +128,13 @@ final class Daemon {
             try send(obj)
             return try reply()
         } catch let e as DaemonError where e.description == Self.gone {
-            guard connect() else { throw e }
+            // A few tries: a busy daemon can refuse a connection for a moment.
+            var tries = 0
+            while !connect() {
+                tries += 1
+                if tries == 3 { throw e }
+                usleep(100_000)
+            }
             try send(["hello": "control"])
             _ = try reply()
             try send(obj)

@@ -283,7 +283,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             try daemon.setLayout(name, w)
         } catch {
             log("layout: \(error)")
-            if let new { try? daemon.killPane(new) }
+            // Timed out: the daemon may yet place it, so leave it to the next refresh.
+            if let new, (error as? DaemonError)?.description != Daemon.slow { try? daemon.killPane(new) }
             NSSound.beep()
         }
         refresh()

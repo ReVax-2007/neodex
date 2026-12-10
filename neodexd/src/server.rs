@@ -447,11 +447,22 @@ fn control(mut r: BufReader<UnixStream>, mut w: UnixStream, shared: &Shared, sto
 }
 
 fn run(shared: &Shared, req: Request) -> Result<Value, String> {
-    if let Request::Input { pane, text } = &req {
-        // Written outside the state lock: it blocks while the pane's program isn't reading.
-        let w = lock(shared).panes.get(pane).ok_or(format!("no pane {pane}"))?.writer.clone();
-        type_into(&w, text.as_bytes()).map_err(|e| e.to_string())?;
-        return Ok(Value::Null);
+    if let Request::Input { pane, text } = req {
+        // Written outside the state lock, and given a second at most: the write blocks while
+        // the pane's program isn't reading, and the caller (the app) is waiting.
+        let w = lock(shared).panes.get(&pane).ok_or(format!("no pane {pane}"))?.writer.clone();
+        let stuck = || Err(format!("pane {pane} isn't reading its input"));
+        if matches!(w.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
+            return stuck(); // an earlier write is still waiting
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(type_into(&w, text.as_bytes()));
+        });
+        return match rx.recv_timeout(Duration::from_secs(1)) {
+            Ok(r) => r.map(|_| Value::Null).map_err(|e| e.to_string()),
+            Err(_) => stuck(), // it goes in once the program reads again
+        };
     }
     let mut st = lock(shared);
     let st = &mut *st;

@@ -115,7 +115,7 @@ final class TasksPage: ObservableObject {
             self.editError = e ?? ""
             if e == nil {
                 // The reload that follows brings the saved task; show it as saved meanwhile.
-                self.draft = d
+                // Typing done while it saved stays (and is still unsaved).
                 self.savedDraft = d
             }
             then?(e == nil)
