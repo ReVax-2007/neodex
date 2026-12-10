@@ -204,6 +204,18 @@ pub extern "C" fn neodex_tasks_stamp() -> *mut c_char {
     json(&ms)
 }
 
+/// {"ok": {"text": "..." | null, "size": n, "tooLarge": bool}} or {"error": "..."}.
+#[no_mangle]
+pub extern "C" fn neodex_read_text_file(path: *const c_char) -> *mut c_char {
+    result(fs::read_text_file(&arg(path)))
+}
+
+/// {"ok": null} or {"error": "..."}.
+#[no_mangle]
+pub extern "C" fn neodex_write_text_file(path: *const c_char, text: *const c_char) -> *mut c_char {
+    result(fs::write_text_file(&arg(path), &arg(text)))
+}
+
 // Agent permission requests: one server per process.
 
 static APPROVALS: std::sync::OnceLock<std::sync::Arc<Approvals>> = std::sync::OnceLock::new();

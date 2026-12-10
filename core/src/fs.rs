@@ -1,4 +1,5 @@
-//! Folders for the Files panel: listings, and the installed apps that can open a folder.
+//! Files for the UI: folder listings, the installed apps that can open a folder, and
+//! reading and saving files for the viewer.
 
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -162,5 +163,85 @@ pub fn open_in_app(app: String, dir: String) -> Result<(), String> {
         Ok(())
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+/// Larger files aren't opened in the viewer.
+pub const MAX_TEXT: u64 = 5 * 1024 * 1024;
+pub const MAX_BINARY: u64 = 40 * 1024 * 1024;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextFile {
+    /// None when the file isn't text (contains NUL bytes or invalid UTF-8) or is too large.
+    pub text: Option<String>,
+    pub size: u64,
+    pub too_large: bool,
+}
+
+/// Read a file for the in-app viewer/editor.
+pub fn read_text_file(path: &str) -> Result<TextFile, String> {
+    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if size > MAX_TEXT {
+        return Ok(TextFile {
+            text: None,
+            size,
+            too_large: true,
+        });
+    }
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let text = if bytes.contains(&0) {
+        None
+    } else {
+        String::from_utf8(bytes).ok()
+    };
+    Ok(TextFile {
+        text,
+        size,
+        too_large: false,
+    })
+}
+
+/// Save from the in-app editor. Writes to a temp file and renames, so a failed
+/// write can't leave a half-written file behind.
+pub fn write_text_file(path: &str, text: &str) -> Result<(), String> {
+    // Write through symlinks (e.g. dotfiles linked into a repo): renaming over the link
+    // would replace it with a plain file and leave the real file unchanged.
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
+    let target = resolved.as_path();
+    let dir = target.parent().ok_or("invalid path")?;
+    let name = target.file_name().ok_or("invalid path")?.to_string_lossy();
+    let tmp = dir.join(format!(".{name}.neodex-tmp"));
+    std::fs::write(&tmp, text.as_bytes()).map_err(|e| e.to_string())?;
+    if let Ok(meta) = std::fs::metadata(target) {
+        let _ = std::fs::set_permissions(&tmp, meta.permissions());
+    }
+    std::fs::rename(&tmp, target).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+#[cfg(test)]
+mod text_tests {
+    use super::*;
+
+    #[test]
+    fn saves_through_symlinks_and_reads_back() {
+        let dir = std::env::temp_dir().join(format!("neodex-fs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("real.txt");
+        let link = dir.join("link.txt");
+        std::fs::write(&real, "old").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        write_text_file(link.to_str().unwrap(), "new").unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(read_text_file(real.to_str().unwrap()).unwrap().text.as_deref(), Some("new"));
+
+        std::fs::write(dir.join("bin"), [0u8, 1, 2]).unwrap();
+        assert!(read_text_file(dir.join("bin").to_str().unwrap()).unwrap().text.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

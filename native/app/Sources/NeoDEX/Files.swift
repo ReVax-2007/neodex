@@ -194,6 +194,7 @@ enum FolderMenu {
 
 struct FilesPanel: View {
     @EnvironmentObject var ui: UIModel
+    @EnvironmentObject var openFiles: OpenFiles
     @EnvironmentObject var places: Places
     @StateObject private var files = FilesModel()
     @AppStorage("filesShowHidden") private var showHidden = false
@@ -285,7 +286,7 @@ struct FilesPanel: View {
     }
 
     private func activate(_ e: DirEntry) {
-        if e.isDir { cd(e.path) } else { NSWorkspace.shared.open(URL(fileURLWithPath: e.path)) }
+        if e.isDir { cd(e.path) } else { openFiles.open(e.path) }
     }
 
     private func cd(_ path: String) {

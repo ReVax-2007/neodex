@@ -3,6 +3,7 @@
 // picks them up.
 
 import AppKit
+import Combine
 import GhosttyKit
 
 @MainActor
@@ -12,6 +13,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     let ui = UIModel()
     let places = Places()
     let approvals = ApprovalsModel()
+    private lazy var files = OpenFiles(ui: ui)
+    private var watchers: Set<AnyCancellable> = []
     private var side: SideModels!
     private(set) var stats: StatsModel!
     private var daemon: Daemon!
@@ -29,7 +32,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         }
         stats = StatsModel()
         side = SideModels(ui)
-        main = MainWindow(ui: ui, stats: stats, side: side, places: places, approvals: approvals)
+        main = MainWindow(ui: ui, stats: stats, side: side, places: places, approvals: approvals, files: files)
+        // A file tab takes the keyboard from the terminal it covers; closing it gives it back.
+        files.$active.removeDuplicates().dropFirst().sink { [weak self] path in
+            DispatchQueue.main.async { self?.focusForActiveTab(showingFile: path != nil) }
+        }.store(in: &watchers)
         approvals.start()
         // The popup owns Esc and ⌘↩ while it's up, whichever view has the keyboard.
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
@@ -87,6 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     private func themeChanged(_ t: Theme) {
         Engine.shared?.reload(config: ui.engineConfig)
         main.applyTheme(t, opacity: ui.config.backgroundOpacity ?? 1)
+        files.themeChanged(t)
         for c in tabs { c.setAccent(NSColor(srgbRed: RGB(t.accent).r / 255, green: RGB(t.accent).g / 255, blue: RGB(t.accent).b / 255, alpha: 1)) }
     }
 
@@ -213,7 +221,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
 
     // MARK: Actions
 
+    private func focusForActiveTab(showingFile: Bool) {
+        if showingFile {
+            main.window.makeFirstResponder(files.current?.keyTarget)
+        } else if let p = lastFocused ?? tabs[ui.activeTab].panes.first {
+            main.window.makeFirstResponder(p)
+        }
+    }
+
     func selectTab(_ i: Int) {
+        files.active = nil
         guard let ws, ws.tabs.indices.contains(i), i != ui.activeTab else { return }
         change { $0.active = i }
         if let first = tabs[i].panes.first { main.window.makeFirstResponder(first) }
@@ -275,7 +292,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     @objc func splitRight(_ sender: Any?) { if let p = focusedPane { split(p, direction: "right", before: false) } }
     @objc func splitDown(_ sender: Any?) { if let p = focusedPane { split(p, direction: "down", before: false) } }
     @objc func newTabAction(_ sender: Any?) { newTab(from: focusedPane) }
-    @objc func closePaneAction(_ sender: Any?) { if let p = focusedPane { confirmAndKill([p.id], what: "this pane") } }
+    @objc func closePaneAction(_ sender: Any?) {
+        if let f = files.active { return files.close(f) }
+        if let p = focusedPane { confirmAndKill([p.id], what: "this pane") }
+    }
+    @objc func saveFile(_ sender: Any?) { files.current?.save() }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        files.confirmQuit() ? .terminateNow : .terminateCancel
+    }
     @objc func toggleTerminalOnly(_ sender: Any?) { ui.terminalOnly.toggle() }
     @objc func selectTabByNumber(_ sender: NSMenuItem) { selectTab(sender.tag) }
 
@@ -445,6 +470,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             .separator(),
             item("Quit neoDEX (shells keep running)", #selector(NSApplication.terminate(_:)), "q"),
         ])
+        menu("Edit", [
+            item("Undo", Selector(("undo:")), "z"),
+            item("Redo", Selector(("redo:")), "z", [.command, .shift]),
+            .separator(),
+            item("Cut", #selector(NSText.cut(_:)), "x"),
+            item("Copy", #selector(NSText.copy(_:)), "c"),
+            item("Paste", #selector(NSText.paste(_:)), "v"),
+            item("Select All", #selector(NSText.selectAll(_:)), "a"),
+            .separator(),
+            item("Find…", #selector(NSTextView.performFindPanelAction(_:)), "f", tag: Int(NSFindPanelAction.showFindPanel.rawValue)),
+            item("Save File", #selector(saveFile(_:)), "s"),
+        ])
         menu("Shell", [
             item("New Tab", #selector(newTabAction(_:)), "t"),
             item("Split Right", #selector(splitRight(_:)), "d"),
@@ -452,7 +489,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             item("New Floating Pane", #selector(newFloatingPane(_:)), "f", [.command, .option]),
             item("Show or Hide Floating Panes", #selector(toggleFloatingPanes(_:)), "f", [.command, .shift]),
             .separator(),
-            item("Close Pane", #selector(closePaneAction(_:)), "w"),
+            item("Close Pane or File", #selector(closePaneAction(_:)), "w"),
         ])
         menu("View", [
             item("Command Palette…", #selector(togglePalette), "p", [.command, .shift]),

@@ -29,6 +29,9 @@ char *neodex_about(const char *version);
 char *neodex_list_dir(const char *path);
 char *neodex_folder_apps(void);
 char *neodex_open_in_app(const char *app, const char *dir);
+// The file viewer: read answers {"ok": {"text": "..." | null, "size": n, "tooLarge": bool}}.
+char *neodex_read_text_file(const char *path);
+char *neodex_write_text_file(const char *path, const char *text);
 
 // Get It Done tasks: {"ok": ...} or {"error": "..."}.
 char *neodex_tasks_list(void);

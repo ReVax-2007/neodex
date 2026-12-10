@@ -27,6 +27,7 @@ struct TerminalHost: NSViewRepresentable {
 
 struct RootView: View {
     @EnvironmentObject var ui: UIModel
+    @EnvironmentObject var files: OpenFiles
     let terminal: TerminalContainer
     let side: SideModels
     let approvals: ApprovalsModel
@@ -42,7 +43,10 @@ struct RootView: View {
                 VStack(spacing: 10) {
                     VStack(spacing: 0) {
                         TabStrip()
-                        TerminalHost(container: terminal)
+                        ZStack {
+                            TerminalHost(container: terminal)
+                            if let doc = files.current { FileViewerView(doc: doc).id(doc.path) }
+                        }
                     }
                     .background(p.bg)
                     .overlay(Rectangle().stroke(p.line, lineWidth: 1))
@@ -148,13 +152,15 @@ struct Header: View {
 
 struct TabStrip: View {
     @EnvironmentObject var ui: UIModel
+    @EnvironmentObject var files: OpenFiles
 
     var body: some View {
         let p = ui.palette
         HStack(spacing: 0) {
             ForEach(Array(ui.tabs.enumerated()), id: \.element.id) { i, tab in
-                TabButton(index: i, tab: tab, active: i == ui.activeTab, closable: ui.tabs.count > 1)
+                TabButton(index: i, tab: tab, active: i == ui.activeTab && files.active == nil, closable: ui.tabs.count > 1)
             }
+            ForEach(files.docs, id: \.path) { FileTabButton(doc: $0) }
             Button { ui.newTab() } label: {
                 Text("+").font(Type.ui(Type.value)).foregroundColor(p.muted)
                     .padding(.horizontal, 12).padding(.vertical, 2)
@@ -211,7 +217,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
     let window: NSWindow
     let terminal = TerminalContainer()
 
-    init(ui: UIModel, stats: StatsModel, side: SideModels, places: Places, approvals: ApprovalsModel) {
+    init(ui: UIModel, stats: StatsModel, side: SideModels, places: Places, approvals: ApprovalsModel, files: OpenFiles) {
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -222,7 +228,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.minSize = NSSize(width: 720, height: 420)
-        window.contentView = NSHostingView(rootView: RootView(terminal: terminal, side: side, approvals: approvals).environmentObject(ui).environmentObject(stats).environmentObject(places))
+        window.contentView = NSHostingView(rootView: RootView(terminal: terminal, side: side, approvals: approvals).environmentObject(ui).environmentObject(stats).environmentObject(places).environmentObject(files))
         window.delegate = self
         applyTheme(ui.theme, opacity: ui.config.backgroundOpacity ?? 1)
         window.center()

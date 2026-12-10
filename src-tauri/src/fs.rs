@@ -4,8 +4,6 @@
 
 use std::path::Path;
 
-use serde::Serialize;
-
 pub use neodex_core::fs::{FolderApp, Listing};
 
 #[tauri::command(async)]
@@ -43,61 +41,19 @@ pub fn open_path(path: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-const MAX_TEXT: u64 = 5 * 1024 * 1024;
-const MAX_BINARY: u64 = 40 * 1024 * 1024;
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TextFile {
-    /// None when the file isn't text (contains NUL bytes or invalid UTF-8) or is too large.
-    text: Option<String>,
-    size: u64,
-    too_large: bool,
-}
+pub use neodex_core::fs::TextFile;
+use neodex_core::fs::MAX_BINARY;
 
 /// Read a file for the in-app viewer/editor.
 #[tauri::command(async)]
 pub fn read_text_file(path: String) -> Result<TextFile, String> {
-    let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
-    if size > MAX_TEXT {
-        return Ok(TextFile {
-            text: None,
-            size,
-            too_large: true,
-        });
-    }
-    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-    let text = if bytes.contains(&0) {
-        None
-    } else {
-        String::from_utf8(bytes).ok()
-    };
-    Ok(TextFile {
-        text,
-        size,
-        too_large: false,
-    })
+    neodex_core::fs::read_text_file(&path)
 }
 
-/// Save from the in-app editor. Writes to a temp file and renames, so a failed
-/// write can't leave a half-written file behind.
+/// Save from the in-app editor (temp file and rename, through symlinks).
 #[tauri::command(async)]
 pub fn write_text_file(path: String, text: String) -> Result<(), String> {
-    // Write through symlinks (e.g. dotfiles linked into a repo): renaming over the link
-    // would replace it with a plain file and leave the real file unchanged.
-    let resolved = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone().into());
-    let target = resolved.as_path();
-    let dir = target.parent().ok_or("invalid path")?;
-    let name = target.file_name().ok_or("invalid path")?.to_string_lossy();
-    let tmp = dir.join(format!(".{name}.neodex-tmp"));
-    std::fs::write(&tmp, text.as_bytes()).map_err(|e| e.to_string())?;
-    if let Ok(meta) = std::fs::metadata(target) {
-        let _ = std::fs::set_permissions(&tmp, meta.permissions());
-    }
-    std::fs::rename(&tmp, target).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        e.to_string()
-    })
+    neodex_core::fs::write_text_file(&path, &text)
 }
 
 /// Raw bytes (images) for the viewer, sent without JSON encoding.
