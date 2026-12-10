@@ -53,7 +53,7 @@ The earlier version, a Tauri app with a Svelte UI in a web view, lives on in [`l
 | Build output | `build/neoDEX.app` | `legacy/src-tauri/target/release/bundle/macos/neoDEX Legacy.app` |
 | Installed as | `/Applications/neoDEX.app` | `/Applications/neoDEX Legacy.app` |
 | Bundle id (its settings) | `com.neodex.native` | `dev.neodex.app` |
-| Command-line tool | `neodex` (opens it in a folder), `neodexd` (workspaces) | `neo` / `neodex` (opens and controls the app) |
+| Command-line tool | `neodex` / `neo` (opens it in a folder), `neodexd` (workspaces) | `neo` / `neodex` (opens and controls the app) |
 | Needs to build | Xcode, Rust, Zig, Ghostty's source (`install.sh` gets them) | Xcode Command Line Tools, Rust, Node.js 20.19+ |
 
 ### Quick start: native
@@ -187,7 +187,7 @@ These are optional:
 brew install --cask revax-2007/neodex/neodex
 ```
 
-This installs the prebuilt app from the latest [GitHub release](https://github.com/ReVax-2007/neodex/releases) into `/Applications/neoDEX.app` and links the `neodex` and `neodexd` commands into Homebrew's `bin`. It needs an Apple silicon Mac with macOS 13 or newer; no Xcode, Rust or Zig.
+This installs the prebuilt app from the latest [GitHub release](https://github.com/ReVax-2007/neodex/releases) into `/Applications/neoDEX.app` and links the `neodex`, `neo` and `neodexd` commands into Homebrew's `bin`. It needs an Apple silicon Mac with macOS 13 or newer; no Xcode, Rust or Zig.
 
 The app is signed ad hoc, not notarized by Apple, so the cask removes macOS's download quarantine flag from it after installing. Without that, Gatekeeper refuses to open it.
 
@@ -223,7 +223,7 @@ It goes through these steps, and asks before installing or downloading anything:
    - offers to download Zig 0.17.0 into `vendor/zig` (about 55 MB), checking it against the checksum ziglang.org publishes;
    - builds `GhosttyKit.xcframework`, which takes several minutes.
 5. **neoDEX:** builds it and copies it to `/Applications/neoDEX.app`.
-6. **`neodex` and `neodexd` commands:** offers to link them into `~/.local/bin`, so you can open neoDEX in a folder and manage workspaces from any terminal.
+6. **`neodex`, `neo` and `neodexd` commands:** offers to link them into `~/.local/bin`, so you can open neoDEX in a folder and manage workspaces from any terminal.
 
 If you say no to something it needs, it stops and says what's missing. Nothing is half-installed; run it again when you're ready.
 
@@ -583,7 +583,7 @@ neodexd layout-check ~/.config/neodex/layouts/api.toml
 neodex [DIR]                        open neoDEX with a tab in DIR (default: this folder)
 ```
 
-If neoDEX is already open, the tab is added to it. Dropping a folder on neoDEX's Dock icon does the same. Homebrew and `install.sh` put `neodex` on your PATH; it's `neoDEX.app/Contents/Resources/neodex` if you want to link it yourself.
+`neo` is the same command. If neoDEX is already open, the tab is added to it. Dropping a folder on neoDEX's Dock icon does the same. Homebrew and `install.sh` put `neodex` on your PATH; it's `neoDEX.app/Contents/Resources/neodex` if you want to link it yourself.
 
 ## The `neodexd` command
 
@@ -762,7 +762,7 @@ build/neoDEX.app/Contents/MacOS/NeoDEX
    build/neoDEX.app/Contents/MacOS/neodexd stop
    ```
 
-2. Delete the app (and `/Applications/neoDEX.app` if you copied it there), and the `neodex` and `neodexd` links in `~/.local/bin` if `install.sh` made them. If you installed it with Homebrew, run `brew uninstall --cask neodex` instead, or `brew uninstall --zap --cask neodex` to also delete the files in step 3.
+2. Delete the app (and `/Applications/neoDEX.app` if you copied it there), and the `neodex`, `neo` and `neodexd` links in `~/.local/bin` if `install.sh` made them. If you installed it with Homebrew, run `brew uninstall --cask neodex` instead, or `brew uninstall --zap --cask neodex` to also delete the files in step 3.
 3. Optionally, delete `~/Library/Application Support/neoDEX` (saved workspaces and `engine.conf`) and `~/Library/Preferences/com.neodex.native.plist`.
 
 `~/.config/neodex/config.toml` is shared with neoDEX Legacy, so keep it if you use that app.
