@@ -1,0 +1,17 @@
+#!/bin/sh
+# neodex [DIR]: open neoDEX with a tab in DIR (default: this folder). If neoDEX is
+# already open, the tab is added to it. Workspaces from the terminal: neodexd.
+set -eu
+case "${1:-}" in
+  -h|--help|help)
+    echo "usage: neodex [DIR]   open neoDEX with a tab in DIR (default: this folder)"
+    echo "Manage workspaces with neodexd (neodexd help)."
+    exit 0 ;;
+esac
+[ $# -le 1 ] || { echo "usage: neodex [DIR]" >&2; exit 2; }
+dir="${1:-.}"
+[ -d "$dir" ] || { echo "neodex: $dir isn't a folder" >&2; exit 1; }
+dir="$(cd "$dir" && pwd)"
+# This script lives in neoDEX.app/Contents/Resources, usually reached through a symlink.
+app="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"
+exec open -a "$app" "$dir"

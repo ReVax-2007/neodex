@@ -32,6 +32,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     private var tabs: [TabController] = []
     private var main: MainWindow!
     private var showFloating = true
+    /// Folders opened (by `neodex DIR` or a drop on the Dock icon) before the workspace was ready.
+    private var pendingDirs: [String] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu()
@@ -76,6 +78,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             ws = try openWorkspace(name)
             main.window.makeKeyAndOrderFront(nil)
             render()
+            pendingDirs.forEach(newTab(in:))
+            pendingDirs = []
         } catch {
             fail("\(error)")
         }
@@ -86,6 +90,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// `neodex DIR` (`open -a neoDEX DIR`) or a folder dropped on the Dock icon: a tab there.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        let dirs = urls.map(\.path).filter { p in
+            var isDir: ObjCBool = false
+            return FileManager.default.fileExists(atPath: p, isDirectory: &isDir) && isDir.boolValue
+        }
+        if ws == nil { pendingDirs += dirs } else { dirs.forEach(newTab(in:)) }
+        NSApp.activate(ignoringOtherApps: true)
+    }
 
     func applicationDidBecomeActive(_ notification: Notification) {
         if let e = Engine.shared { ghostty_app_set_focus(e.app, true) }

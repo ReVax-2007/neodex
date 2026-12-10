@@ -120,8 +120,10 @@ fi
 step "Building and installing neoDEX"
 ./build.sh install
 
-if [ ! -e "$HOME/.local/bin/neodexd" ] && ask "Also add the neodexd command (workspaces from any terminal) to ~/.local/bin?"; then
+if { [ ! -e "$HOME/.local/bin/neodex" ] || [ ! -e "$HOME/.local/bin/neodexd" ]; } &&
+  ask "Also add the neodex (open neoDEX in a folder) and neodexd (workspaces) commands to ~/.local/bin?"; then
   mkdir -p "$HOME/.local/bin"
+  ln -sf /Applications/neoDEX.app/Contents/Resources/neodex "$HOME/.local/bin/neodex"
   ln -sf /Applications/neoDEX.app/Contents/MacOS/neodexd "$HOME/.local/bin/neodexd"
   case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "Note: ~/.local/bin isn't on your PATH." ;; esac
 fi
