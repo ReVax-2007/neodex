@@ -184,7 +184,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             NSApp.terminate(nil)
             return
         }
-        while tabs.count < ws.tabs.count { tabs.append(TabController()) }
+        while tabs.count < ws.tabs.count {
+            let c = TabController()
+            // Save divider drags, so the sizes come back next time.
+            c.onResize = { [weak self, weak c] t in
+                guard let self, let c, let i = self.tabs.firstIndex(where: { $0 === c }) else { return }
+                self.change { w in if w.tabs.indices.contains(i) { w.tabs[i].root = t.root } }
+            }
+            tabs.append(c)
+        }
         if tabs.count > ws.tabs.count { tabs.removeLast(tabs.count - ws.tabs.count) }
         for (i, tab) in ws.tabs.enumerated() {
             tabs[i].view.showFloating = showFloating
