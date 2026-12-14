@@ -44,6 +44,12 @@ final class UIModel: ObservableObject {
 
     /// The command palette's items while it's open (built by the app), else nil.
     @Published var paletteItems: [PaletteItem]?
+    /// Set while the palette is a picker (the SSH hosts): its prompt, and a row for what
+    /// was typed when nothing in the list is it.
+    var palettePlaceholder: String?
+    var paletteTyped: ((String) -> PaletteItem?)?
+    /// Changes each time the palette opens, so it starts with an empty search.
+    @Published var paletteOpenings = 0
     /// Set by the app: build the items and open, or close and give the terminal the keys.
     var openPalette: () -> Void = {}
     var closePalette: () -> Void = {}

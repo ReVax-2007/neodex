@@ -349,7 +349,7 @@ NEODEX_WORKSPACE=api build/neoDEX.app/Contents/MacOS/NeoDEX
 | ⇧⌘D | Split down |
 | ⌥⌘F | New floating pane |
 | ⇧⌘F | Show or hide floating panes |
-| ⇧⌘K | Connect to an SSH host, in a new tab |
+| ⇧⌘K | Pick an SSH host (shows which answer) and connect in a new tab |
 | ⌥⌘B | Broadcast a command to several panes |
 | ⌘] / ⌘[ | Next / previous pane |
 | ⌘W | Close the pane (ends its shell; asks first if a program is running in it), or close the open file |
@@ -384,7 +384,7 @@ Terminal keys are Ghostty's keybindings, handled by neoDEX. Ghostty's other bind
 With nothing typed, the palette shows everything under headings (Panes and window, Tools, SSH hosts, Command forms, Tabs, Commands, Folders, Open in, Themes); scroll or use ↑ ↓ to move through it. Type to search all of it, ↩ to run and esc to close. The palette lists:
 
 - **Actions:** new tab, split, close pane, next or previous pane, floating panes, terminal only, full screen, show tasks, sessions.
-- **Tools:** connect to an SSH host, edit a file over SSH, broadcast a command, output highlighting on or off, and editing the highlighting rules and command forms.
+- **Tools:** pick an SSH host, edit a file over SSH, broadcast a command, output highlighting on or off, and editing the highlighting rules and command forms.
 - **Tabs:** "Go to tab 3: …".
 - **Themes:** "Theme: Nord".
 - **Commands:** your saved commands, aliases and most-used commands ("Run: …"), which run in the focused pane.
@@ -398,7 +398,9 @@ With nothing typed, the palette shows everything under headings (Panes and windo
 
 These tools came from [Ashy Terminal](https://github.com/big-comm/ashyterm).
 
-**SSH hosts.** The palette lists every host in `~/.ssh/config` (and files it `Include`s; wildcard patterns are skipped) as "SSH: NAME", plus hosts you've connected to by hand. Choosing one opens a new tab that runs `ssh NAME`; when ssh ends, the tab is a local shell again. ⇧⌘K (Shell → Connect to SSH Host…) takes `host`, `user@host` or `user@host:port`.
+**SSH hosts.** The palette lists every host in `~/.ssh/config` (and files it `Include`s; wildcard patterns are skipped) as "SSH: NAME", plus hosts you've connected to by hand. Choosing one opens a new tab that runs `ssh NAME`; when ssh ends, the tab is a local shell again. Each shows its address and port, and the comment after its `Host` line as a tag (`Host prox1 # PROXMOX` → `[PROXMOX]`).
+
+⇧⌘K (Shell → Connect to SSH Host…) opens a host picker: your ssh config hosts, the online machines on your Tailscale network (if Tailscale is installed), and hosts you've typed before. It checks every host's port at once, giving each a second, like `nc -z -w 1`: a green dot answers, a red one doesn't, and when the checks finish the ones that answer move to the top. Type to filter, or type `host`, `user@host` or `user@host:port` to connect somewhere not in the list.
 
 **Editing a file over SSH.** "Edit a file on HOST…" (or "Edit a file over SSH…" with `host:/path`) copies the file here with `scp`, opens it in a file tab labelled with the host, and copies it back each time you save (⌘S). If the upload fails, the tab stays marked unsaved and says why; ⌘S tries again. It uses your ssh config, keys and agent. A host that asks for a password can't be used this way, because there's no terminal to type it in.
 

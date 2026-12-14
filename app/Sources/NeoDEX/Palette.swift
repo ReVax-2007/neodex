@@ -9,6 +9,10 @@ struct PaletteItem {
     var hint: String?
     /// The heading it's listed under when nothing is typed ("SSH", "Forms"…).
     var group = ""
+    /// A status dot: true green (answers), false red (doesn't), nil none (or faint while dim).
+    var up: Bool?
+    /// Shown greyed out (an SSH host still being checked).
+    var dim = false
     let run: () -> Void
 }
 
@@ -45,7 +49,12 @@ struct CommandPalette: View {
     private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
     /// Everything, in its groups, until you type; then the best matches.
     private var shown: [PaletteItem] {
-        searching ? PaletteSearch.top(items, query.trimmingCharacters(in: .whitespaces)) : items
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return items }
+        var found = PaletteSearch.top(items, q)
+        // A picker offers what was typed, unless it's already in the list.
+        if !found.contains(where: { $0.label == q }), let typed = ui.paletteTyped?(q) { found.append(typed) }
+        return found
     }
 
     var body: some View {
@@ -56,7 +65,7 @@ struct CommandPalette: View {
                 .contentShape(Rectangle())
                 .onTapGesture { ui.closePalette() }
             VStack(spacing: 0) {
-                PaletteField(text: $query, placeholder: "Search actions, SSH hosts, forms, tabs, themes, folders",
+                PaletteField(text: $query, placeholder: ui.palettePlaceholder ?? "Search actions, SSH hosts, forms, tabs, themes, folders",
                              textColor: NSColor(p.text), placeholderColor: NSColor(p.muted)) { key in
                     switch key {
                     case .down: index = list.isEmpty ? 0 : (index + 1) % list.count
@@ -80,6 +89,10 @@ struct CommandPalette: View {
                                 }
                                 Button { choose(it) } label: {
                                     HStack(spacing: 12) {
+                                        if it.up != nil || it.dim {
+                                            Circle().fill(it.up.map { $0 ? p.ok : p.danger } ?? p.muted.opacity(0.35)).frame(width: 7, height: 7)
+                                                .accessibilityLabel(it.up.map { $0 ? "answers" : "doesn't answer" } ?? "checking")
+                                        }
                                         Text(it.label).lineLimit(1).truncationMode(.tail).layoutPriority(1)
                                         Spacer(minLength: 0)
                                         if let h = it.hint { Text(h).font(Type.mono(Type.meta)).foregroundColor(p.muted).lineLimit(1) }
@@ -88,7 +101,7 @@ struct CommandPalette: View {
                                         }
                                     }
                                     .font(Type.ui(Type.body))
-                                    .foregroundColor(i == index ? p.accent : p.text)
+                                    .foregroundColor(i == index ? p.accent : it.dim ? p.muted : p.text)
                                     .padding(.horizontal, 12).padding(.vertical, 6)
                                     .background(i == index ? p.accentFaint : .clear)
                                     .contentShape(Rectangle())

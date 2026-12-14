@@ -8,40 +8,74 @@ enum Outcome { case ok(String), failed(String) }
 
 // MARK: SSH hosts
 
-enum SSHHosts {
-    /// Hosts named in ~/.ssh/config (and the files it includes), without wildcard patterns,
-    /// then hosts connected to by hand, most recent first.
-    static func all() -> [String] {
-        var seen = Set<String>()
-        return (configured() + recent).filter { seen.insert($0).inserted }
-    }
+/// A host to ssh to: from ~/.ssh/config, Tailscale, or typed by hand earlier.
+struct SSHHost {
+    /// What `ssh` is given: the config's Host name, a Tailscale name, or user@host.
+    let target: String
+    /// Where the port check connects: HostName, a Tailscale address, or the target itself.
+    let address: String
+    let port: Int
+    /// The comment after the Host line's names (`Host web # PROXMOX`), "VPN" for Tailscale.
+    let tag: String
+    var endpoint: String { "\(address):\(port)" }
+}
 
-    static func configured() -> [String] {
-        var hosts: [String] = []
+enum SSHHosts {
+    /// Each Host block's names with its HostName, Port and tag.
+    static func entries() -> [SSHHost] {
+        var hosts: [SSHHost] = []
         var visited = Set<String>()
         read(NSHomeDirectory() + "/.ssh/config", into: &hosts, visited: &visited)
         return hosts
     }
 
-    private static func read(_ path: String, into hosts: inout [String], visited: inout Set<String>) {
+    /// Picker entries: ssh config, then Tailscale machines, then hosts typed earlier.
+    static func everything() -> [SSHHost] {
+        var seen = Set<String>()
+        let typed = recent.compactMap { r -> SSHHost? in
+            guard let args = arguments(r) else { return nil }
+            let host = args.last!, port = args.count == 3 ? Int(args[1]) ?? 22 : 22
+            let address = host.split(separator: "@").last.map(String.init) ?? host
+            return SSHHost(target: r, address: address, port: port, tag: "recent")
+        }
+        return (entries() + tailscale() + typed).filter { seen.insert($0.target).inserted }
+    }
+
+    private static func read(_ path: String, into hosts: inout [SSHHost], visited: inout Set<String>) {
         guard visited.insert(path).inserted, visited.count < 32,
               let text = try? String(contentsOfFile: path, encoding: .utf8) else { return }
+        // The block being read: its names and tag, then HostName and Port as they come.
+        var names: [String] = [], tag = "", hostName: String?, port = 22
+        func finish() {
+            hosts += names.map { SSHHost(target: $0, address: hostName ?? $0, port: port, tag: tag) }
+            names = []; tag = ""; hostName = nil; port = 22
+        }
         for raw in text.split(whereSeparator: \.isNewline) {
-            // A # starts a comment, at the start of a line or after the values.
-            let line = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
-            let words = line.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "=" }).map(String.init)
+            // A # starts a comment; on a Host line it's the host's tag.
+            let parts = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+            let words = (parts.first ?? "").split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "=" }).map(String.init)
             guard let key = words.first?.lowercased() else { continue }
-            if key == "host" {
-                hosts += words.dropFirst().filter { !$0.contains(where: { "*?!".contains($0) }) }
-            } else if key == "include" {
+            switch key {
+            case "host", "match":
+                finish()
+                if key == "host" {
+                    names = words.dropFirst().filter { !$0.contains(where: { "*?!".contains($0) }) }
+                    tag = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
+                }
+            case "hostname": if words.count > 1 { hostName = words[1] }
+            case "port": if words.count > 1 { port = Int(words[1]) ?? 22 }
+            case "include":
+                finish()
                 for pattern in words.dropFirst() {
                     let full = pattern.hasPrefix("/") ? pattern
                         : pattern.hasPrefix("~") ? NSHomeDirectory() + pattern.dropFirst()
                         : NSHomeDirectory() + "/.ssh/" + pattern
                     for file in glob(full) { read(file, into: &hosts, visited: &visited) }
                 }
+            default: break
             }
         }
+        finish()
     }
 
     private static func glob(_ pattern: String) -> [String] {
@@ -49,6 +83,64 @@ enum SSHHosts {
         defer { globfree(&g) }
         guard Darwin.glob(pattern, 0, nil, &g) == 0 else { return [] }
         return (0..<Int(g.gl_matchc)).compactMap { g.gl_pathv[$0].map { String(cString: $0) } }
+    }
+
+    /// The tailscale command: on PATH (Homebrew), or inside Tailscale.app.
+    private static var tailscaleBinary: String? {
+        ["/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+         "/Applications/Tailscale.app/Contents/Resources/bin/tailscale"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// Online Tailscale machines (other than this one), by their MagicDNS name.
+    static func tailscale() -> [SSHHost] {
+        guard let bin = tailscaleBinary else { return [] }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: bin)
+        p.arguments = ["status", "--json"]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return [] }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let peers = json["Peer"] as? [String: [String: Any]] else { return [] }
+        return peers.values.compactMap { peer -> SSHHost? in
+            guard peer["Online"] as? Bool == true else { return nil }
+            let ip = (peer["TailscaleIPs"] as? [String])?.first { !$0.contains(":") }
+            let dns = (peer["DNSName"] as? String).map { $0.hasSuffix(".") ? String($0.dropLast()) : $0 }
+            guard let address = ip ?? dns else { return nil }
+            let short = dns.flatMap { $0.split(separator: ".").first.map(String.init) } ?? (peer["HostName"] as? String) ?? address
+            return SSHHost(target: dns ?? address, address: address, port: 22, tag: "VPN · \(short)")
+        }.sorted { $0.target < $1.target }
+    }
+
+    /// Whether something answers on `host:port` within `timeout` seconds (like `nc -z -w 1`).
+    static func answers(_ host: String, port: Int, timeout: Double = 1) -> Bool {
+        var hints = addrinfo(ai_flags: 0, ai_family: AF_UNSPEC, ai_socktype: SOCK_STREAM, ai_protocol: IPPROTO_TCP,
+                             ai_addrlen: 0, ai_canonname: nil, ai_addr: nil, ai_next: nil)
+        var list: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, String(port), &hints, &list) == 0, let first = list else { return false }
+        defer { freeaddrinfo(list) }
+        var ai: UnsafeMutablePointer<addrinfo>? = first
+        while let a = ai {
+            defer { ai = a.pointee.ai_next }
+            let fd = socket(a.pointee.ai_family, a.pointee.ai_socktype, a.pointee.ai_protocol)
+            guard fd >= 0 else { continue }
+            defer { close(fd) }
+            var one: Int32 = 1
+            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+            if connect(fd, a.pointee.ai_addr, a.pointee.ai_addrlen) == 0 { return true }
+            guard errno == EINPROGRESS else { continue }
+            var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            guard poll(&pfd, 1, Int32(timeout * 1000)) == 1 else { continue }
+            var err: Int32 = 0
+            var len = socklen_t(MemoryLayout<Int32>.size)
+            if getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0, err == 0 { return true }
+        }
+        return false
     }
 
     /// Hosts typed into "Connect to SSH host…", most recent first.

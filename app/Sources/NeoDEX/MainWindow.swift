@@ -71,7 +71,7 @@ struct RootView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .overlay {
-            if let items = ui.paletteItems { CommandPalette(items: items) }
+            if let items = ui.paletteItems { CommandPalette(items: items).id(ui.paletteOpenings) }
         }
         .overlay {
             if let list = sessions.list { SessionManager(model: sessions, list: list) }

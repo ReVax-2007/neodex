@@ -360,16 +360,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
 
     // MARK: SSH, broadcast, forms, highlighting
 
-    private func connectSSH(_ host: String) {
+    /// A tab running ssh to `host`; `remember`: list it under recent hosts (typed ones).
+    private func connectSSH(_ host: String, remember: Bool = false) {
         guard let args = SSHHosts.arguments(host) else { ui.notice = "\"\(host)\" doesn't look like an SSH host"; return }
-        if !SSHHosts.configured().contains(host) { SSHHosts.remember(host) }
+        if remember { SSHHosts.remember(host) }
         newTab(running: "ssh " + args.map(shellQuote).joined(separator: " "))
     }
 
+    /// ⇧⌘K: pick a host from ~/.ssh/config, Tailscale or earlier ones, or type user@host[:port].
+    /// Every host's port is checked at once (1 s each); hosts that answer get a green dot and
+    /// move to the top when the checks are done, like `nc -z -w 1` in a shell picker.
     @objc func connectSSHAction(_ sender: Any?) {
-        guard let host = Dialogs.ask("Connect to an SSH host", "A host from ~/.ssh/config, or user@host, or user@host:port. It opens in a new tab.",
-                                     placeholder: "user@example.com", button: "Connect"), !host.isEmpty else { return }
-        connectSSH(host)
+        let placeholder = "SSH host, or user@host:port"
+        ui.palettePlaceholder = placeholder
+        ui.paletteTyped = { [weak self] q in
+            SSHHosts.arguments(q) == nil ? nil : PaletteItem(label: q, hint: "connect") { self?.connectSSH(q, remember: true) }
+        }
+        ui.paletteOpenings += 1
+        let hosts = SSHHosts.everything()
+        var answers: [String: Bool] = [:]
+        var done = false
+        let show = { [weak self] in
+            guard let self, self.ui.paletteItems != nil, self.ui.palettePlaceholder == placeholder else { return }
+            var items = hosts.enumerated().map { i, h in
+                PaletteItem(label: h.target, hint: h.tag.isEmpty ? h.endpoint : "\(h.endpoint)  [\(h.tag)]",
+                            up: answers[h.target], dim: answers[h.target] == nil) { [weak self] in self?.connectSSH(h.target, remember: h.tag == "recent") }
+            }
+            if done { items = items.filter { $0.up == true } + items.filter { $0.up != true } }
+            if hosts.isEmpty {
+                items = [PaletteItem(label: "No hosts in ~/.ssh/config yet. Type user@host to connect.", run: {})]
+            }
+            self.ui.paletteItems = items
+        }
+        ui.paletteItems = []
+        show()
+        let group = DispatchGroup()
+        for h in hosts {
+            DispatchQueue.global(qos: .userInitiated).async(group: group) {
+                let up = SSHHosts.answers(h.address, port: h.port)
+                DispatchQueue.main.async { MainActor.assumeIsolated { answers[h.target] = up; show() } }
+            }
+        }
+        group.notify(queue: .main) { MainActor.assumeIsolated { done = true; show() } }
     }
 
     private func editRemote(host: String?) {
@@ -576,11 +608,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
 
     private func openPalette() {
         side.commands?.load(ifNeeded: true)
+        ui.paletteOpenings += 1
         ui.paletteItems = paletteItems()
     }
 
     private func closePalette() {
         ui.paletteItems = nil
+        ui.palettePlaceholder = nil
+        ui.paletteTyped = nil
         if let p = lastFocused ?? tabs[ui.activeTab].panes.first { main.window.makeFirstResponder(p) }
     }
 
@@ -606,7 +641,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             PaletteItem(label: "Sessions: switch, new, rename", hint: "⇧⌘S") { [weak self] in self?.showSessions(nil) },
         ])
         list += group("Tools", [
-            PaletteItem(label: "SSH: connect to a host…", hint: "⇧⌘K") { [weak self] in self?.connectSSHAction(nil) },
+            PaletteItem(label: "SSH: pick a host (checks which answer)…", hint: "⇧⌘K") { [weak self] in self?.connectSSHAction(nil) },
             PaletteItem(label: "Edit a file over SSH…") { [weak self] in self?.editRemote(host: nil) },
             PaletteItem(label: "Broadcast a command to panes…", hint: "⌥⌘B") { [weak self] in self?.broadcastAction(nil) },
             PaletteItem(label: highlighting ? "Output highlighting: turn off" : "Output highlighting: turn on", hint: highlighting ? "on" : "off") { [weak self] in
@@ -616,10 +651,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             PaletteItem(label: "Edit output highlighting rules", hint: "highlight.toml") { [weak self] in self?.editConfig("highlight.toml", starter: highlightStarter) },
             PaletteItem(label: "Edit command forms", hint: "forms.toml") { [weak self] in self?.editConfig("forms.toml", starter: formsStarter) },
         ])
-        let configured = SSHHosts.configured()
-        list += group("SSH hosts", SSHHosts.all().flatMap { host in [
-            PaletteItem(label: "SSH: \(host)", hint: configured.contains(host) ? "ssh config" : "recent") { [weak self] in self?.connectSSH(host) },
-            PaletteItem(label: "Edit a file on \(host)…") { [weak self] in self?.editRemote(host: host) },
+        list += group("SSH hosts", SSHHosts.everything().flatMap { h in [
+            PaletteItem(label: "SSH: \(h.target)", hint: h.tag.isEmpty ? h.endpoint : "\(h.endpoint)  [\(h.tag)]") { [weak self] in self?.connectSSH(h.target) },
+            PaletteItem(label: "Edit a file on \(h.target)…") { [weak self] in self?.editRemote(host: h.target) },
         ] })
         list += group("Command forms", CommandForm.all().map { f in
             PaletteItem(label: "Form: \(f.name)", hint: f.template.count > 40 ? String(f.template.prefix(39)) + "…" : f.template) { [weak self] in self?.runForm(f) }
