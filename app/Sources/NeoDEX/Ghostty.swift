@@ -10,10 +10,24 @@ final class Engine {
     weak var delegate: AppDelegate?
     private var config: ghostty_config_t?
 
+    /// ghostty_init sets LANGUAGE (which the shells inherit) from the macOS language list,
+    /// e.g. "en_CA.UTF-8:fr_CA.UTF-8". gettext programs such as git skip a language they have
+    /// no translation for, and English never has one (it's the original text), so that list
+    /// gave French. Nothing after English can be wanted, so cut the list there, and drop it
+    /// when English comes first (LANG then decides, as in Terminal.app). A LANGUAGE neoDEX was
+    /// started with is put back instead.
+    private static func trimLanguage() {
+        guard let value = getenv("LANGUAGE").map({ String(cString: $0) }) else { return }
+        let kept = value.split(separator: ":").prefix { !$0.lowercased().hasPrefix("en") }
+        if kept.isEmpty { unsetenv("LANGUAGE") } else { setenv("LANGUAGE", kept.joined(separator: ":"), 1) }
+    }
+
     /// Start the engine with neoDEX's settings (font, theme colours).
     static func start(delegate: AppDelegate, config: String) -> Bool {
+        let ownLanguage = getenv("LANGUAGE").map { String(cString: $0) }
         guard ghostty_init(UInt(CommandLine.argc), CommandLine.unsafeArgv) == 0,
               let cfg = makeConfig(config) else { return false }
+        if let ownLanguage { setenv("LANGUAGE", ownLanguage, 1) } else { trimLanguage() }
 
         var rt = ghostty_runtime_config_s(
             userdata: nil,
