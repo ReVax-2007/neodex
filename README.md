@@ -350,7 +350,11 @@ NEODEX_WORKSPACE=api build/neoDEX.app/Contents/MacOS/NeoDEX
 | ⌥⌘F | New floating pane |
 | ⇧⌘F | Show or hide floating panes |
 | ⇧⌘K | Pick an SSH host (shows which answer) and connect in a new tab |
+| ⌥⌘K | Pick an SSH host and browse its files |
 | ⌥⌘B | Broadcast a command to several panes |
+| ⌥⌘I | Type in every pane of this tab at once, until you press it again |
+| ⌘F | Find in the pane's scrollback (or in the open file) |
+| ⌘G / ⇧⌘G | Next / previous match |
 | ⌘] / ⌘[ | Next / previous pane |
 | ⌘W | Close the pane (ends its shell; asks first if a program is running in it), or close the open file |
 | ⌘1 – ⌘9 | Go to tab 1–9 |
@@ -376,6 +380,12 @@ Terminal keys are Ghostty's keybindings, handled by neoDEX. Ghostty's other bind
 
 - **Opening:** ⌘T opens a tab, and ⌘D or ⇧⌘D splits the focused pane. The new shell starts in the focused pane's folder.
 - **Closing:** a tab's **×** closes the whole tab and ends its shells, asking first if a program is still running. ⌘W does the same for one pane. Typing `exit` in a shell closes its pane. When the last pane of a workspace exits, the workspace ends and its saved copy is deleted, because you closed it.
+- **Naming and colouring:** right-click a tab for **Rename…** and a colour, or use the palette. A name you give stays; without one, the tab shows its folder or program. Names and colours are saved with the workspace.
+- **Reordering:** drag a tab along the strip, or use the right-click menu.
+- **Bell:** a tab whose program rings the bell while you're looking at another one gets a bell mark until you open it.
+- **Typing in all panes:** ⌥⌘I sends every key and paste to all the tab's visible panes. A bright border and a banner stay up while it's on. ⌘ shortcuts and keys that act on neoDEX itself (splitting, scrolling) aren't repeated. A pane you split off while it's on joins in; closing down to one pane turns it off.
+- **Finding text:** ⌘F searches the focused pane's scrollback, with the number of matches; ↩ or ⌘G goes to the next, esc closes it.
+- **Accents and input methods:** dead keys (⌥E then E for é), the accent and emoji pickers, dictation, and Japanese, Chinese and Korean input methods all type into the terminal.
 - **Resizing:** drag the divider between split panes. The sizes are saved to the workspace and come back after switching sessions or relaunching.
 - **Floating panes:** they sit over the tiled panes, with an accent-coloured border, at a position and size kept in percent of the tab. ⇧⌘F hides them all without ending them.
 
@@ -383,14 +393,14 @@ Terminal keys are Ghostty's keybindings, handled by neoDEX. Ghostty's other bind
 
 With nothing typed, the palette shows everything under headings (Panes and window, Tools, SSH hosts, Command forms, Tabs, Commands, Folders, Open in, Themes); scroll or use ↑ ↓ to move through it. Type to search all of it, ↩ to run and esc to close. The palette lists:
 
-- **Actions:** new tab, split, close pane, next or previous pane, floating panes, terminal only, full screen, show tasks, sessions.
-- **Tools:** pick an SSH host, edit a file over SSH, broadcast a command, output highlighting on or off, and editing the highlighting rules and command forms.
-- **Tabs:** "Go to tab 3: …".
+- **Actions:** new tab, split, close pane, next or previous pane, find, floating panes, terminal only, full screen, show tasks, sessions.
+- **Tools:** pick an SSH host, browse or edit files over SSH, broadcast a command, type in all panes, output highlighting on or off, editing the highlighting rules and command forms, and backing up or restoring your settings.
+- **Tabs:** "Go to tab 3: …", and rename, move or colour the current one.
 - **Themes:** "Theme: Nord".
 - **Commands:** your saved commands, aliases and most-used commands ("Run: …"), which run in the focused pane.
 - **Folders:** pinned and frequent folders. "cd …" runs in the focused pane, and "New tab in …" opens a tab there.
 - **Apps:** "Open ~/code in Visual Studio Code", and the same for the other apps you have.
-- **SSH:** "SSH: web" for each host, and "Edit a file on web…". See [SSH, broadcast, forms and highlighting](#ssh-broadcast-forms-and-highlighting).
+- **SSH:** "SSH: web" for each host, "Browse files on web" and "Edit a file on web…". See [SSH, broadcast, forms and highlighting](#ssh-broadcast-forms-and-highlighting).
 - **Forms:** "Form: Find files by name" and the other command forms.
 - **Output highlighting:** turn it on or off, and edit its rules.
 
@@ -402,7 +412,16 @@ These tools came from [Ashy Terminal](https://github.com/big-comm/ashyterm).
 
 ⇧⌘K (Shell → Connect to SSH Host…) opens a host picker: your ssh config hosts, the online machines on your Tailscale network (if Tailscale is installed), and hosts you've typed before. It checks every host's port at once, giving each a second, like `nc -z -w 1`: a green dot answers, a red one doesn't, and when the checks finish the ones that answer move to the top. Type to filter, or type `host`, `user@host` or `user@host:port` to connect somewhere not in the list.
 
-**Editing a file over SSH.** "Edit a file on HOST…" (or "Edit a file over SSH…" with `host:/path`) copies the file here with `scp`, opens it in a file tab labelled with the host, and copies it back each time you save (⌘S). If the upload fails, the tab stays marked unsaved and says why; ⌘S tries again. It uses your ssh config, keys and agent. A host that asks for a password can't be used this way, because there's no terminal to type it in.
+**Editing a file over SSH.** "Edit a file on HOST…" (or "Edit a file over SSH…" with `host:/path`, or `host:2222:/path` for another port) copies the file here with `scp`, opens it in a file tab labelled with the host, and copies it back each time you save (⌘S). If the upload fails, the tab stays marked unsaved and says why; ⌘S tries again. If the file changed on the host since you opened it, neoDEX asks before replacing it. It uses your ssh config, keys and agent. A host that asks for a password can't be used this way, because there's no terminal to type it in.
+
+**Browsing a host's files.** ⌥⌘K (Shell → Browse Files on SSH Host…) picks a host and shows its files in the panel under the terminal, starting in your home folder there; **Close** brings this Mac's files back.
+
+- Click a folder to open it, or a file (up to 2 MB) to edit it as above. Click the path to go somewhere else.
+- **Upload:** drop files or folders from Finder on the list, or use **Upload…**. It asks before replacing anything.
+- **Download:** right-click a file or folder. It goes to your Downloads folder, under a new name if that one is taken.
+- **Right-click** also has **Copy Path**, **Rename…** (never onto a file that's there) and **Delete…** (files and empty folders; there's no Trash on a host).
+
+Transfers are listed on the left, each with **Cancel**. As with editing, the host must let you in with a key. Each step makes its own connection with `sftp` or `scp`; `ControlMaster auto` and `ControlPersist` in your ssh config make them reuse one, which is faster.
 
 **Broadcast.** ⌥⌘B (Shell → Broadcast to Panes…) asks for a command and lists every pane with a checkbox. The command is typed into each ticked pane, replacing anything already typed at its prompt. "Press Return after it" runs it; untick it to only type it.
 
@@ -607,12 +626,13 @@ name = "logs"
 
 | Key | Where | Meaning |
 |---|---|---|
-| `cwd` | top level, tab, pane, floating | Folder. `~` is your home folder. A relative path is taken from the top-level `cwd`, or from where you ran `neodexd new`. |
+| `cwd` | top level, tab, pane, floating | Folder. `~` is your home folder. A relative path is taken from the folder of what it's in: a pane's from its tab (or split), a tab's from the top-level `cwd`, and that one from where you ran `neodexd new`. |
 | `name` | tab | The tab's title. |
+| `color` | tab | `red`, `orange`, `yellow`, `green`, `blue`, `purple` or `gray`. |
 | `direction` | tab, pane | `"right"` (side by side) or `"down"` (stacked), for its `panes`. |
 | `panes` | tab, pane | The children of a split. A pane without `panes` is a terminal, and so is a tab without them. |
 | `size` | pane | Percent of its parent split. Panes without a size share what's left equally. |
-| `run` | tab, pane, floating | A command run in the pane's shell when it starts, and again when the workspace is brought back. |
+| `run` | tab, pane, floating | A command run in the pane's shell when it starts, and again when the workspace is brought back. At most 1000 characters; put more in a script. |
 | `floating` | tab | Floating panes, with `x`, `y`, `width` and `height` in percent of the tab. |
 
 Check a layout without starting it:
@@ -705,7 +725,12 @@ The app also remembers these between launches, in its own preferences (`com.neod
 - the process sort;
 - the Filesystem view and dotfiles setting;
 - pinned folders;
-- saved commands.
+- saved commands;
+- SSH hosts you typed.
+
+### Backing up your settings
+
+"Back up settings (encrypted)…" in the palette saves the list above (except the last workspace) and the `.toml` files in `~/.config/neodex` to one file, encrypted (AES-256-GCM) with a passphrase you choose. "Restore settings from a backup…" puts them back, on this Mac or another, and reopens neoDEX; your shells keep running. A `.toml` file it replaces is kept beside it as `NAME.before-restore`. There's no way to open a backup without its passphrase. Workspaces and `engine.conf` aren't in it.
 
 ## Claude Code and Codex approvals
 
@@ -727,7 +752,9 @@ Only one neoDEX can listen on port 47821. If neoDEX Legacy is running, it gets t
 | `~/Library/Application Support/neoDEX/neodexd.sock` | The socket the app and `neodexd` commands talk over. The folder is readable only by you. |
 | `~/Library/Application Support/neoDEX/workspaces/*.json` | Saved workspaces. |
 | `~/Library/Application Support/neoDEX/engine.conf` | Your Ghostty engine settings (optional, yours to write). |
-| `~/.config/neodex/config.toml` | Shared config file (only read). |
+| `~/.config/neodex/config.toml` | Shared config file (written only when you restore a backup). |
+| `~/.config/neodex/highlight.toml`, `forms.toml` | Your highlighting rules and command forms (created when you choose to edit them). |
+| `~/Downloads` | Files you download from an SSH host. |
 | `~/Library/Application Support/com.bushidodojosoftware.get_it_done/tasks.db` | Get It Done's tasks (written when you change tasks). |
 | `~/Library/Preferences/com.neodex.native.plist` | The app's remembered settings. |
 | Your shell history and aliases | Read for the Commands panel. |
@@ -739,7 +766,8 @@ Most of what neoDEX shows is read on your Mac. It contacts:
 
 - **Cloudflare**, to look up your public IP;
 - **1.1.1.1**, for a TCP ping;
-- **api.anthropic.com**, for Claude usage.
+- **api.anthropic.com**, for Claude usage;
+- **your SSH hosts**, when you connect, browse or edit on one, or open the host picker (it checks their ports).
 
 The approvals listener only accepts connections from your own Mac.
 
@@ -863,6 +891,12 @@ Shared core tests:
 cd core && cargo test
 ```
 
+Before a release, check that the built app opens and stays open:
+
+```bash
+tools/check-launch.sh
+```
+
 Lint the core:
 
 ```bash
@@ -911,7 +945,7 @@ The legacy app's logic lives in `core/` where possible. To use a piece of it her
 **Known limits**
 
 - **Full-screen programs after reopening.** Replay sends the raw output again, so a full-screen program (vim, htop) appears once it redraws. `attach-pane` triggers a redraw with a resize. Keeping a screen per pane in `neodexd` would restore it exactly; that isn't done.
-- **Input methods.** Keys go to the engine one by one, so input methods that compose characters (Japanese, Chinese, Korean, and dead keys like ⌥E) don't work yet.
+- **Updating with shells running.** `neodexd` keeps running, in its old version, through an app update. Until it restarts, what depends on it (tab colours, highlighting rules for one program) doesn't work. To restart it, quit neoDEX and run `neodexd stop`. That ends every shell; the workspace comes back when you open neoDEX.
 - **Bringing a workspace back** runs each pane's command again in its folder. What the shell had in memory (unsaved history, variables, running programs) is gone, as with Zellij.
 - **Config changes** need a restart. The legacy app picks them up as you save.
 
