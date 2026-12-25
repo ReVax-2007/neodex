@@ -18,7 +18,7 @@ Using neoDEX: [README.md](README.md). Settings and themes: [docs/configuration.m
 
 ## Native neoDEX
 
-neoDEX is now a native macOS app (Swift, AppKit/SwiftUI, Ghostty's engine), described in the [README](README.md). It has shells that outlive the app, workspaces with tabs, splits and floating panes, layout files, and saved workspaces that can be brought back (the Zellij and tmux ideas). The Tauri app this plan started from is kept in [legacy/](legacy/README.md) as neoDEX Legacy.
+neoDEX is now a native macOS app (Swift, AppKit/SwiftUI, Ghostty's engine), described in the [README](README.md). It has shells that outlive the app, workspaces with tabs, splits and floating panes, layout files, and saved workspaces that can be brought back (the Zellij and tmux ideas), and tools for SSH hosts, broadcasting and output highlighting (from Ashy Terminal). The Tauri app this plan started from is kept in [legacy/](legacy/README.md) as neoDEX Legacy.
 
 ## Roadmap
 

@@ -356,6 +356,7 @@ NEODEX_WORKSPACE=api build/neoDEX.app/Contents/MacOS/NeoDEX
 | ⌘F | Find in the pane's scrollback (or in the open file) |
 | ⌘G / ⇧⌘G | Next / previous match |
 | ⌘] / ⌘[ | Next / previous pane |
+| ⇧⌘↩ | Zoom the pane to fill its tab, or put it back |
 | ⌘W | Close the pane (ends its shell; asks first if a program is running in it), or close the open file |
 | ⌘1 – ⌘9 | Go to tab 1–9 |
 | ⌘C / ⌘V | Copy / paste |
@@ -387,7 +388,8 @@ Terminal keys are Ghostty's keybindings, handled by neoDEX. Ghostty's other bind
 - **Finding text:** ⌘F searches the focused pane's scrollback, with the number of matches; ↩ or ⌘G goes to the next, esc closes it.
 - **Accents and input methods:** dead keys (⌥E then E for é), the accent and emoji pickers, dictation, and Japanese, Chinese and Korean input methods all type into the terminal.
 - **Resizing:** drag the divider between split panes. The sizes are saved to the workspace and come back after switching sessions or relaunching.
-- **Floating panes:** they sit over the tiled panes, with an accent-coloured border, at a position and size kept in percent of the tab. ⇧⌘F hides them all without ending them.
+- **Zooming:** ⇧⌘↩ makes the focused pane fill its tab; the others keep running behind it and the tab shows a zoom mark. Press it again, go to another pane or split to bring them back.
+- **Floating panes:** they sit over the tiled panes, with an accent-coloured border. Drag the bar along the top to move one, and its edges or corners to resize it; the place is saved, in percent of the tab. ⇧⌘F hides them all without ending them.
 
 ### Command palette (⇧⌘P)
 
@@ -421,7 +423,7 @@ These tools came from [Ashy Terminal](https://github.com/big-comm/ashyterm).
 - **Download:** right-click a file or folder. It goes to your Downloads folder, under a new name if that one is taken.
 - **Right-click** also has **Copy Path**, **Rename…** (never onto a file that's there) and **Delete…** (files and empty folders; there's no Trash on a host).
 
-Transfers are listed on the left, each with **Cancel**. As with editing, the host must let you in with a key. Each step makes its own connection with `sftp` or `scp`; `ControlMaster auto` and `ControlPersist` in your ssh config make them reuse one, which is faster.
+Transfers are listed on the left, each with **Cancel**; three run at a time. If part of a folder can't be read, the rest is kept and the transfer says so. As with editing, the host must let you in with a key. Each step makes its own connection with `sftp` or `scp`; `ControlMaster auto` and `ControlPersist` in your ssh config make them reuse one, which is faster.
 
 **Broadcast.** ⌥⌘B (Shell → Broadcast to Panes…) asks for a command and lists every pane with a checkbox. The command is typed into each ticked pane, replacing anything already typed at its prompt. "Press Return after it" runs it; untick it to only type it.
 
@@ -730,7 +732,7 @@ The app also remembers these between launches, in its own preferences (`com.neod
 
 ### Backing up your settings
 
-"Back up settings (encrypted)…" in the palette saves the list above (except the last workspace) and the `.toml` files in `~/.config/neodex` to one file, encrypted (AES-256-GCM) with a passphrase you choose. "Restore settings from a backup…" puts them back, on this Mac or another, and reopens neoDEX; your shells keep running. A `.toml` file it replaces is kept beside it as `NAME.before-restore`. There's no way to open a backup without its passphrase. Workspaces and `engine.conf` aren't in it.
+"Back up settings (encrypted)…" in the palette saves the list above (except the last workspace) and the `.toml` files in `~/.config/neodex` to one file, encrypted (AES-256-GCM) with a passphrase you choose. "Restore settings from a backup…" puts them back, on this Mac or another, and reopens neoDEX; your shells keep running. A `.toml` file it replaces is kept beside it as `NAME.before-restore` (then `-2`, `-3`…). There's no way to open a backup without its passphrase. Workspaces and `engine.conf` aren't in it.
 
 ## Claude Code and Codex approvals
 
@@ -939,7 +941,6 @@ The legacy app's logic lives in `core/` where possible. To use a piece of it her
 
 - The legacy app's keybindings table and profiles.
 - The Finder service, "default terminal" and notifications.
-- Moving or resizing floating panes with the mouse.
 - Several windows.
 
 **Known limits**
