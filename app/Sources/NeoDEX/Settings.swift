@@ -22,6 +22,9 @@ final class UIModel: ObservableObject {
     }
     @Published var tabs: [TabInfo] = []
     @Published var activeTab = 0
+    /// How many panes get what's typed (0: just the focused one), and turning that off.
+    @Published var typingInto = 0
+    var stopTypingIntoAll: () -> Void = {}
     @Published var cwd = ""
     /// The focused pane's folder, in full.
     @Published var cwdPath = ""
@@ -95,6 +98,7 @@ final class UIModel: ObservableObject {
             "window-padding-y = 6",
             "window-padding-balance = true",
             "adjust-cell-height = 10%",
+            "keybind = alt+super+i=unbind", // Ghostty's inspector, which isn't here; ⌥⌘I types in all panes
         ]
         if let o = config.backgroundOpacity { lines.append("background-opacity = \(o)") }
         lines.append(theme.engineConfig)

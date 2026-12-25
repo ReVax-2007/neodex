@@ -48,6 +48,7 @@ struct RootView: View {
                         TabStrip()
                         ZStack {
                             TerminalHost(container: terminal)
+                                .overlay { if ui.typingInto > 0 { TypingBanner() } }
                                 .overlay(alignment: .topTrailing) { if search.pane != nil { SearchBar(model: search) } }
                             if let doc = files.current { FileViewerView(doc: doc).id(doc.path) }
                             if files.tasksShown {
@@ -172,6 +173,24 @@ struct Header: View {
         .padding(.trailing, 12)
         .frame(height: 30)
         .overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) }
+    }
+}
+
+/// Up while keys go to every pane in the tab: hard to miss, since one wrong key goes to all.
+struct TypingBanner: View {
+    @EnvironmentObject var ui: UIModel
+    var body: some View {
+        let p = ui.palette
+        ZStack(alignment: .bottom) {
+            Rectangle().stroke(p.warn, lineWidth: 2).allowsHitTesting(false)
+            HStack(spacing: 10) {
+                Text("TYPING IN \(ui.typingInto) PANES").font(Type.ui(Type.label)).tracking(1.4)
+                Button("Stop ⌥⌘I") { ui.stopTypingIntoAll() }.buttonStyle(.plain).font(Type.ui(Type.meta)).underline()
+            }
+            .foregroundColor(p.bg)
+            .padding(.horizontal, 12).padding(.vertical, 4)
+            .background(p.warn)
+        }
     }
 }
 

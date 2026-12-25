@@ -48,6 +48,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         main = MainWindow(ui: ui, stats: stats, side: side, places: places, approvals: approvals, files: files, tasks: tasksPage, sessions: sessions, search: search)
         ui.workspace = name
         wireSessions()
+        PaneView.peers = { [weak self] p in self?.peers(of: p) ?? [] }
+        ui.stopTypingIntoAll = { [weak self] in self?.typingInto = []; self?.updateTypingInto() }
         search.focus = { [weak self] p in self?.main.window.makeFirstResponder(p) }
         // A file tab takes the keyboard from the terminal it covers; closing it gives it back.
         // The TASKS tab takes it too, for Get It Done's keys.
@@ -241,6 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         main.terminal.content = tabs[active].view
         focusActiveTab()
         updateTitles()
+        updateTypingInto()
         focusMaybeChanged()
     }
 
@@ -486,6 +489,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         }
     }
 
+    /// The panes that all get what's typed in any of them: one tab's. Empty: off.
+    private var typingInto: Set<UInt32> = []
+
+    /// ⌥⌘I: type into every pane of this tab at once, until it's turned off.
+    @objc func toggleTypingIntoAll(_ sender: Any?) {
+        let ids = tabs[ui.activeTab].panes.map(\.id)
+        if typingInto.isEmpty, ids.count < 2 { ui.notice = "Split this tab first: typing in all panes needs two or more"; return }
+        typingInto = typingInto.isEmpty ? Set(ids) : []
+        updateTypingInto()
+    }
+
+    /// After a layout change: a new split in that tab joins, and with one pane left it's off.
+    private func updateTypingInto() {
+        let tab = ws?.tabs.first { !typingInto.isDisjoint(with: $0.paneIds) }
+        typingInto = Set(tab?.paneIds ?? [])
+        if typingInto.count < 2 { typingInto = [] }
+        let shown = ws.map { $0.tabs.indices.contains(ui.activeTab) && !typingInto.isDisjoint(with: $0.tabs[ui.activeTab].paneIds) } ?? false
+        ui.typingInto = shown ? peers(of: nil).count : 0
+    }
+
+    /// The panes in on it, less one. Hidden floating panes are left out: you can't see them.
+    private func peers(of pane: PaneView?) -> [PaneView] {
+        if let pane, !typingInto.contains(pane.id) { return [] }
+        return typingInto.sorted().compactMap { panes[$0] }.filter { $0 !== pane && !$0.isHidden }
+    }
+
     private var lastBroadcast = ""
 
     @objc func broadcastAction(_ sender: Any?) {
@@ -575,6 +604,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             c.view.showFloating = showFloating
             c.view.needsLayout = true
         }
+        DispatchQueue.main.async { [weak self] in self?.updateTypingInto() } // once they're hidden or shown
         if !showFloating, let f = focusedPane, tabs.contains(where: { $0.view.floating.contains { $0.0 === f } }),
            let first = tabs[ui.activeTab].panes.first {
             main.window.makeFirstResponder(first)
@@ -726,6 +756,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             PaletteItem(label: "SSH: pick a host (checks which answer)…", hint: "⇧⌘K") { [weak self] in self?.connectSSHAction(nil) },
             PaletteItem(label: "Edit a file over SSH…") { [weak self] in self?.editRemote(host: nil) },
             PaletteItem(label: "Broadcast a command to panes…", hint: "⌥⌘B") { [weak self] in self?.broadcastAction(nil) },
+            PaletteItem(label: typingInto.isEmpty ? "Type in all panes of this tab" : "Stop typing in all panes", hint: "⌥⌘I") { [weak self] in self?.toggleTypingIntoAll(nil) },
             PaletteItem(label: highlighting ? "Output highlighting: turn off" : "Output highlighting: turn on", hint: highlighting ? "on" : "off") { [weak self] in
                 guard let self else { return }
                 self.setHighlighting(!self.highlighting)
@@ -839,6 +870,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             .separator(),
             item("Connect to SSH Host…", #selector(connectSSHAction(_:)), "k", [.command, .shift]),
             item("Broadcast to Panes…", #selector(broadcastAction(_:)), "b", [.command, .option]),
+            item("Type in All Panes of This Tab", #selector(toggleTypingIntoAll(_:)), "i", [.command, .option]),
             .separator(),
             item("Close Pane or File", #selector(closePaneAction(_:)), "w"),
         ])

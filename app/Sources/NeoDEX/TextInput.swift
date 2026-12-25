@@ -86,6 +86,11 @@ extension PaneView {
     /// Typed text that didn't come from one key: a finished composition, an emoji, dictation.
     /// Sent as a key press, so programs don't take it for a paste.
     private func type(_ text: String) {
+        typeHere(text)
+        for p in Self.peers(self) { p.typeHere(text) }
+    }
+
+    private func typeHere(_ text: String) {
         guard let surface, !text.isEmpty else { return }
         var k = ghostty_input_key_s()
         k.action = GHOSTTY_ACTION_PRESS

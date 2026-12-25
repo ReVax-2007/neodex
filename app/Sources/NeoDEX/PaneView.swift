@@ -166,8 +166,26 @@ final class PaneView: NSView {
         return chars
     }
 
+    /// The other panes that get what's typed in this one (set by the app).
+    static var peers: (PaneView) -> [PaneView] = { _ in [] }
+
+    /// Send a key, here and to the peers. Not to them: ⌘ keys, and keys bound to an action
+    /// here (a split, a scroll), unless the action only sometimes applies (Esc closes a search).
     @discardableResult
     func send(_ e: NSEvent, _ action: ghostty_input_action_e, text: String? = nil, flags: NSEvent.ModifierFlags? = nil, composing: Bool = false) -> Bool {
+        let peers = composing || e.modifierFlags.contains(.command) ? [] : Self.peers(self)
+        if !peers.isEmpty, let surface {
+            var how = ghostty_binding_flags_e(0)
+            let bound = ghostty_surface_key_is_binding(surface, keyEvent(e, GHOSTTY_ACTION_PRESS), &how)
+            if !bound || how.rawValue & GHOSTTY_BINDING_FLAGS_PERFORMABLE.rawValue != 0 {
+                for p in peers { p.sendHere(e, action, text: text, flags: flags, composing: false) }
+            }
+        }
+        return sendHere(e, action, text: text, flags: flags, composing: composing)
+    }
+
+    @discardableResult
+    private func sendHere(_ e: NSEvent, _ action: ghostty_input_action_e, text: String?, flags: NSEvent.ModifierFlags?, composing: Bool) -> Bool {
         guard let surface else { return false }
         var k = keyEvent(e, action, flags: flags)
         k.composing = composing
@@ -191,6 +209,10 @@ final class PaneView: NSView {
             return ghostty_surface_key_is_binding(surface, k, &flags)
         }
         if bound {
+            if e.charactersIgnoringModifiers == "v", e.modifierFlags.intersection([.shift, .control, .option, .command]) == .command {
+                paste(nil)
+                return true
+            }
             keyDown(with: e)
             return true
         }
@@ -242,7 +264,10 @@ final class PaneView: NSView {
     }
 
     @objc func copy(_ sender: Any?) { perform("copy_to_clipboard") }
-    @objc func paste(_ sender: Any?) { perform("paste_from_clipboard") }
+    @objc func paste(_ sender: Any?) {
+        perform("paste_from_clipboard")
+        for p in Self.peers(self) { p.perform("paste_from_clipboard") }
+    }
     override func selectAll(_ sender: Any?) { perform("select_all") }
     @objc func performFindPanelAction(_ sender: Any?) { perform("start_search") }
 
