@@ -220,15 +220,15 @@ fn long_start_commands_dont_stall_the_daemon_and_closed_shells_end() {
         std::thread::spawn(move || neodexd::server::serve(&dir).unwrap());
     }
     let mut c = Control::new(wait_for_socket(&dir)).unwrap();
-    ask(&mut c, Request::Create { name: "main".into(), layout: None, cwd: None });
-    // 10 KB in 200 lines: more than a pty holds before the shell reads it.
+    // 10 KB: more than a pty holds before the shell reads it. Refused in a new pane or a layout
+    // file (macOS would drop some of it), but an old saved workspace can hold one.
     let run = (0..200).map(|i| format!("echo line-{i}-{}", "x".repeat(40))).collect::<Vec<_>>().join("\n");
+    let long: Workspace = serde_json::from_value(serde_json::json!({ "tabs": [{ "name": "t", "root": { "run": run } }] })).unwrap();
     let start = Instant::now();
-    let id: u32 = serde_json::from_value(ask(&mut c, Request::Spawn { name: "main".into(), cwd: None, run: Some(run) })).unwrap();
+    ask(&mut c, Request::Create { name: "main".into(), layout: Some(long), cwd: None });
     ask(&mut c, Request::List);
     assert!(start.elapsed() < Duration::from_secs(2), "the daemon answers at once");
-    let (mut r, _w) = attach(&dir, id);
-    read_until(&mut r, "line-199-");
+    assert!(c.request(&Request::Spawn { name: "main".into(), cwd: None, run: Some(run) }).unwrap().unwrap_err().contains("script"));
 
     // Output comes with the name of the program that made it.
     let id: u32 = serde_json::from_value(ask(&mut c, Request::Spawn { name: "main".into(), cwd: None, run: None })).unwrap();
@@ -258,5 +258,41 @@ fn long_start_commands_dont_stall_the_daemon_and_closed_shells_end() {
     ask(&mut c, Request::KillPane { pane: id });
     std::thread::sleep(Duration::from_millis(4000));
     assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "still running");
+    ask(&mut c, Request::Stop);
+}
+
+#[test]
+fn a_terminal_that_stops_reading_only_holds_up_its_own_pane() {
+    std::env::set_var("NEODEXD_SHELL", "/bin/sh");
+    let tmp = tempfile::Builder::new().prefix("nd").tempdir_in("/tmp").unwrap();
+    let dir = tmp.path().to_path_buf();
+    {
+        let dir = dir.clone();
+        std::thread::spawn(move || neodexd::server::serve(&dir).unwrap());
+    }
+    let mut c = Control::new(wait_for_socket(&dir)).unwrap();
+    let live: Workspace = serde_json::from_value(ask(&mut c, Request::Create { name: "w".into(), layout: None, cwd: None })).unwrap();
+    let noisy = layout::pane_ids(&live)[0];
+    // Attached, never read: its socket fills and writes to it block.
+    let (_unread, mut w) = attach(&dir, noisy);
+    proto::write_frame(&mut w, proto::INPUT, b"i=0; while [ $i -lt 20000 ]; do echo line-$i-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; i=$((i+1)); done; echo all-$((40+2))\r").unwrap();
+    let start = Instant::now();
+    let mut slowest = Duration::ZERO;
+    while start.elapsed() < Duration::from_millis(2500) {
+        let t = Instant::now();
+        ask(&mut c, Request::List);
+        slowest = slowest.max(t.elapsed());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(slowest < Duration::from_millis(500), "the daemon stalled for {slowest:?}");
+    // It's cut off, and the pane carries on: another terminal gets all of the end, in order.
+    let (mut r, _w) = attach(&dir, noisy);
+    let seen = read_until(&mut r, "all-42");
+    let numbers: Vec<u32> = seen.split("line-").skip(2).filter_map(|s| s.split('-').next()?.parse().ok()).collect();
+    assert!(numbers.windows(2).all(|p| p[1] == p[0] + 1), "output lost or out of order");
+    // Killing a pane whose terminal is stuck doesn't wait for it either.
+    let t = Instant::now();
+    ask(&mut c, Request::Kill { name: "w".into() });
+    assert!(t.elapsed() < Duration::from_millis(500));
     ask(&mut c, Request::Stop);
 }

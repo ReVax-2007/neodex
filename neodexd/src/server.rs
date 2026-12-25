@@ -1,9 +1,9 @@
 //! The daemon: owns every pane's shell, keeps workspaces, saves them for resurrection.
 //!
-//! Locking: one mutex over all state. Pane output is written to attached clients while it
-//! is held, so client sockets get a write timeout; a client that can't keep up is cut off
-//! (`attach-pane` attaches again and gets the replay). Typing into a pane is the exception:
-//! each pane's input has its own lock, so a program that stops reading can't stall the rest.
+//! Locking: one mutex over all state, never held while writing to a terminal or a shell,
+//! which can block. Each client has a lock for turns at writing to it, and each pane's input
+//! has its own, so one that stops reading holds up its own pane only. A client that takes
+//! nothing for two seconds is cut off (`attach-pane` attaches again and gets the replay).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -41,6 +41,27 @@ impl Ring {
     }
 }
 
+/// An attached terminal.
+struct Client {
+    id: u64,
+    stream: UnixStream,
+    /// Held while writing. Taken before the state lock is let go by an attach, so that the
+    /// replay goes out before any output that isn't in it.
+    turn: Mutex<()>,
+}
+
+impl Client {
+    fn turn(&self) -> MutexGuard<'_, ()> {
+        self.turn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Say the shell ended, and hang up.
+    fn end(&self, code: i32) {
+        let _ = proto::write_frame(&mut &self.stream, proto::EXIT, &code.to_be_bytes());
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+}
+
 struct Pane {
     ws: String,
     master: Box<dyn MasterPty + Send>,
@@ -49,7 +70,7 @@ struct Pane {
     killer: Box<dyn ChildKiller + Send + Sync>,
     pid: Option<u32>,
     ring: Ring,
-    clients: Vec<(u64, UnixStream)>,
+    clients: Vec<Arc<Client>>,
     size: (u16, u16),
     started: Instant,
     /// The program in front when output was last read, as told to the clients.
@@ -210,27 +231,33 @@ fn reply(w: &mut impl Write, r: Result<Value, String>) -> io::Result<()> {
 
 fn attach(mut r: BufReader<UnixStream>, mut w: UnixStream, shared: &Shared, pane: u32, cols: u16, rows: u16) -> io::Result<()> {
     w.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let cid = {
+    let client = {
         let mut st = lock(shared);
-        let cid = st.next_client;
+        let id = st.next_client;
         st.next_client += 1;
         let Some(p) = st.panes.get_mut(&pane) else {
+            drop(st);
             return reply(&mut w, Err(format!("no pane {pane}")));
         };
-        reply(&mut w, Ok(Value::Null))?;
-        // Replay under the lock, so no live output can come before it.
-        let replay = p.ring.contents();
-        if !replay.is_empty() {
-            proto::write_frame(&mut w, proto::OUTPUT, &replay)?;
-        }
-        proto::write_frame(&mut w, proto::PROGRAM, p.program.as_bytes())?;
-        p.clients.push((cid, w.try_clone()?));
+        let client = Arc::new(Client { id, stream: w.try_clone()?, turn: Mutex::new(()) });
+        let turn = client.turn();
+        p.clients.push(client.clone());
+        let (replay, program) = (p.ring.contents(), p.program.clone());
         // A full-screen program redraws on a size change: nudge it even if the size is the same.
         let (cols, rows) = (cols.max(2), rows.max(2));
         let _ = p.master.resize(size(cols, rows - 1));
         let _ = p.master.resize(size(cols, rows));
         p.size = (cols, rows);
-        cid
+        drop(st);
+        let sent = reply(&mut w, Ok(Value::Null))
+            .and_then(|_| if replay.is_empty() { Ok(()) } else { proto::write_frame(&mut w, proto::OUTPUT, &replay) })
+            .and_then(|_| proto::write_frame(&mut w, proto::PROGRAM, program.as_bytes()));
+        drop(turn);
+        if let Err(e) = sent {
+            forget(shared, pane, &[client.id]);
+            return Err(e);
+        }
+        client
     };
     let result = loop {
         let (kind, data) = match proto::read_frame(&mut r) {
@@ -258,12 +285,16 @@ fn attach(mut r: BufReader<UnixStream>, mut w: UnixStream, shared: &Shared, pane
         }
     };
     // Detached (terminal closed) or the pane ended: forget this client.
-    if let Some(p) = lock(shared).panes.get_mut(&pane) {
-        p.clients.retain(|(id, _)| *id != cid);
-    }
+    forget(shared, pane, &[client.id]);
     match result {
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(()),
         other => other,
+    }
+}
+
+fn forget(shared: &Shared, pane: u32, clients: &[u64]) {
+    if let Some(p) = lock(shared).panes.get_mut(&pane) {
+        p.clients.retain(|c| !clients.contains(&c.id));
     }
 }
 
@@ -337,17 +368,24 @@ fn spawn_pane(shared: &Shared, st: &mut State, ws: &str, cwd: Option<&str>, run:
                         let program = p.foreground().unwrap_or_else(|| if in_front { p.program.clone() } else { String::new() });
                         let news = program != p.program;
                         p.program = program;
-                        let program = p.program.as_bytes();
-                        p.clients.retain_mut(|(_, s)| {
-                            let ok = (!news || proto::write_frame(s, proto::PROGRAM, program).is_ok())
-                                && proto::write_frame(s, proto::OUTPUT, &buf[..n]).is_ok();
-                            if !ok {
+                        let program = p.program.clone();
+                        let clients = p.clients.clone();
+                        drop(st);
+                        let mut stuck = Vec::new();
+                        for c in &clients {
+                            let _turn = c.turn();
+                            let mut w = &c.stream;
+                            let sent = if news { proto::write_frame(&mut w, proto::PROGRAM, program.as_bytes()) } else { Ok(()) };
+                            if sent.and_then(|_| proto::write_frame(&mut w, proto::OUTPUT, &buf[..n])).is_err() {
                                 // Ends its connection too (not just our copy), so the terminal
                                 // sees it and attaches again rather than waiting forever.
-                                let _ = s.shutdown(std::net::Shutdown::Both);
+                                let _ = c.stream.shutdown(std::net::Shutdown::Both);
+                                stuck.push(c.id);
                             }
-                            ok
-                        })
+                        }
+                        if !stuck.is_empty() {
+                            forget(&shared2, id, &stuck);
+                        }
                     }
                 }
             }
@@ -389,11 +427,14 @@ impl Pane {
 /// never got going leaves the saved copy as it was, so it can be brought back once fixed.
 fn pane_ended(shared: &Shared, id: u32, code: i32) {
     let mut st = lock(shared);
-    let Some(mut p) = st.panes.remove(&id) else { return }; // killed on request: already handled
-    for (_, s) in &mut p.clients {
-        let _ = proto::write_frame(s, proto::EXIT, &code.to_be_bytes());
-        let _ = s.shutdown(std::net::Shutdown::Both);
-    }
+    let Some(p) = st.panes.remove(&id) else { return }; // killed on request: already handled
+    let clients = p.clients.clone();
+    std::thread::spawn(move || {
+        for c in clients {
+            let _turn = c.turn();
+            c.end(code);
+        }
+    });
     let name = p.ws.clone();
     let started = p.typed || p.started.elapsed() >= STARTED_AFTER;
     let Some(ws) = st.workspaces.get_mut(&name) else { return };
@@ -423,9 +464,14 @@ fn end_pane(st: &mut State, id: u32) {
                 }
             });
         }
-        for (_, s) in &mut p.clients {
-            let _ = proto::write_frame(s, proto::EXIT, &(-1i32).to_be_bytes());
-            let _ = s.shutdown(std::net::Shutdown::Both);
+        // The state lock is held, so no waiting: a client in the middle of a write just finds
+        // the connection closed, and then no pane to attach to.
+        for c in &p.clients {
+            let _ = c.stream.set_write_timeout(Some(Duration::from_millis(50)));
+            match c.turn.try_lock() {
+                Ok(_turn) => c.end(-1),
+                Err(_) => drop(c.stream.shutdown(std::net::Shutdown::Both)),
+            }
         }
     }
 }
@@ -633,6 +679,7 @@ fn run(shared: &Shared, req: Request) -> Result<Value, String> {
             if !st.workspaces.contains_key(&name) {
                 return Err(format!("no workspace \"{name}\" running"));
             }
+            layout::check_run(run.as_deref().unwrap_or(""))?;
             spawn_pane(shared, st, &name, cwd.as_deref(), run.as_deref()).map(|id| json!(id))
         }
         Request::KillPane { pane } => {

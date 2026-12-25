@@ -113,6 +113,14 @@ struct LayoutFile {
     tabs: Vec<FileTab>,
 }
 
+/// macOS keeps 1024 bytes typed before a shell is ready and drops the rest.
+pub fn check_run(run: &str) -> Result<(), String> {
+    if run.len() > 1000 {
+        return Err("a run command is over 1000 characters; put it in a script and run that".into());
+    }
+    Ok(())
+}
+
 /// Read a layout file's text. Folders become absolute: `~` is `home`, relative ones are
 /// under the file's `cwd` (or `base`).
 pub fn parse_layout(text: &str, home: &Path, base: &Path) -> Result<Workspace, String> {
@@ -137,9 +145,8 @@ pub fn parse_layout(text: &str, home: &Path, base: &Path) -> Result<Workspace, S
     for tab in &mut ws.tabs {
         let name = tab.name.clone();
         for (_, _, run) in slots_mut(tab) {
-            // The terminal's limit for one line typed before the shell is ready is 1024.
-            if run.as_deref().is_some_and(|r| r.lines().any(|l| l.len() > 1000)) {
-                return Err(format!("{name}: a run command has a line over 1000 characters; put it in a script and run that"));
+            if let Some(run) = run {
+                check_run(run).map_err(|e| format!("{name}: {e}"))?;
             }
         }
         let tab_cwd = tab.root.cwd.as_deref().map(|c| resolve(c, home, &root_cwd)).unwrap_or_else(|| root_cwd.clone());
