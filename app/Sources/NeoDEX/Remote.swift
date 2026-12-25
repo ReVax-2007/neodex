@@ -30,7 +30,7 @@ enum SSHHosts {
     }
 
     /// Picker entries: ssh config, then Tailscale machines, then hosts typed earlier.
-    static func everything() -> [SSHHost] {
+    @MainActor static func everything() -> [SSHHost] {
         var seen = Set<String>()
         let typed = recent.compactMap { r -> SSHHost? in
             guard let args = arguments(r) else { return nil }
@@ -38,7 +38,7 @@ enum SSHHosts {
             let address = host.split(separator: "@").last.map(String.init) ?? host
             return SSHHost(target: r, address: address, port: port, tag: "recent")
         }
-        return (entries() + tailscale() + typed).filter { seen.insert($0.target).inserted }
+        return (entries() + peers + typed).filter { seen.insert($0.target).inserted }
     }
 
     private static func read(_ path: String, into hosts: inout [SSHHost], visited: inout Set<String>) {
@@ -92,8 +92,22 @@ enum SSHHosts {
             .first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
+    /// Online Tailscale machines, as last read by `refreshTailscale`.
+    @MainActor private static var peers: [SSHHost] = []
+    @MainActor private static var refreshing = false
+
+    /// Ask Tailscale in the background (it takes a moment, or longer if it's stuck).
+    @MainActor static func refreshTailscale(_ done: (@MainActor () -> Void)? = nil) {
+        guard !refreshing else { return }
+        refreshing = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let found = tailscale()
+            DispatchQueue.main.async { MainActor.assumeIsolated { peers = found; refreshing = false; done?() } }
+        }
+    }
+
     /// Online Tailscale machines (other than this one), by their MagicDNS name.
-    static func tailscale() -> [SSHHost] {
+    private static func tailscale() -> [SSHHost] {
         guard let bin = tailscaleBinary else { return [] }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: bin)
@@ -102,6 +116,7 @@ enum SSHHosts {
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
         guard (try? p.run()) != nil else { return [] }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 5) { if p.isRunning { p.terminate() } }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -168,9 +183,19 @@ enum SSHHosts {
 /// keys and agent; a host that asks for a password can't be used (there's no terminal).
 enum RemoteFiles {
     struct Copy {
+        /// `[user@]host[:port]`, or a name from ssh config.
         let host: String
         let path: String
         var spec: String { "\(host):\(path)" }
+
+        /// scp's port option, and its name for this file. scp hands the path to the server as
+        /// it is (no shell reads it), so it isn't quoted; `reading`: scp expands wildcards in
+        /// a path it downloads, so those are escaped.
+        fileprivate func scpName(reading: Bool) -> (options: [String], name: String)? {
+            guard let args = SSHHosts.arguments(host) else { return nil }
+            let p = reading ? path.replacingOccurrences(of: #"([\\*?\[\]])"#, with: #"\\$1"#, options: .regularExpression) : path
+            return (args.count == 3 ? ["-P", args[1]] : [], "\(args.last!):\(p)")
+        }
     }
 
     private static func scp(_ args: [String]) -> String? {
@@ -197,8 +222,7 @@ enum RemoteFiles {
             do {
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 let local = dir.appendingPathComponent((c.path as NSString).lastPathComponent.isEmpty ? "file" : (c.path as NSString).lastPathComponent).path
-                // scp's remote path is read by the remote shell: quote it.
-                if let e = scp(["\(c.host):\(shellQuote(c.path))", local]) { result = .failed(e) } else { result = .ok(local) }
+                if let e = download(c, to: local) { result = .failed(e) } else { result = .ok(local) }
             } catch {
                 result = .failed(error.localizedDescription)
             }
@@ -206,19 +230,48 @@ enum RemoteFiles {
         }
     }
 
-    /// Upload `local` back to where it came from; nil, or why not.
-    static func push(_ local: String, to c: Copy, done: @escaping @MainActor (String?) -> Void) {
+    private static func download(_ c: Copy, to local: String) -> String? {
+        guard let n = c.scpName(reading: true) else { return "\(c.host) doesn't look like an SSH host" }
+        return scp(n.options + [n.name, local])
+    }
+
+    enum Push { case done, failed(String), changed(String) }
+
+    /// Upload `local` back to where it came from. `base` is what the host had when it was
+    /// last copied: if it has something else now, nothing is uploaded and the answer is
+    /// `.changed`. nil uploads regardless.
+    static func push(_ local: String, to c: Copy, base: Data?, done: @escaping @MainActor (Push) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
-            let e = scp([local, "\(c.host):\(shellQuote(c.path))"])
-            DispatchQueue.main.async { MainActor.assumeIsolated { done(e) } }
+            let result = upload(local, to: c, base: base)
+            DispatchQueue.main.async { MainActor.assumeIsolated { done(result) } }
         }
     }
 
-    /// `host:/path` (or `host:path`, relative to the remote home folder).
+    private static func upload(_ local: String, to c: Copy, base: Data?) -> Push {
+        guard let n = c.scpName(reading: false) else { return .failed("\(c.host) doesn't look like an SSH host") }
+        if let base {
+            let now = (local as NSString).deletingLastPathComponent + "/.now-\(UUID().uuidString)"
+            defer { try? FileManager.default.removeItem(atPath: now) }
+            if let e = download(c, to: now) {
+                guard e.contains("No such file") else { return .failed(e) }
+                return .changed("It isn't there any more.")
+            }
+            guard FileManager.default.contents(atPath: now) == base else {
+                return .changed("Someone or something else changed it.")
+            }
+        }
+        return scp(n.options + [local, n.name]).map { .failed($0) } ?? .done
+    }
+
+    /// `host:/path` (or `host:path`, relative to the remote home folder); `host:port:/path` too.
     static func parse(_ spec: String) -> Copy? {
         let s = spec.trimmingCharacters(in: .whitespaces)
         guard let colon = s.firstIndex(of: ":"), colon != s.startIndex else { return nil }
-        let host = String(s[..<colon]), path = String(s[s.index(after: colon)...])
+        var host = String(s[..<colon]), path = String(s[s.index(after: colon)...])
+        if let next = path.firstIndex(of: ":"), Int(path[..<next]) != nil {
+            host += ":" + path[..<next]
+            path = String(path[path.index(after: next)...])
+        }
         guard SSHHosts.arguments(host) != nil, !path.isEmpty else { return nil }
         return Copy(host: host, path: path)
     }

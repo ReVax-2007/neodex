@@ -113,6 +113,12 @@ final class Engine {
             DispatchQueue.main.async { delegate.togglePalette() }
         case GHOSTTY_ACTION_TOGGLE_FULLSCREEN:
             DispatchQueue.main.async { delegate.toggleFullScreen() }
+        case GHOSTTY_ACTION_SHOW_CHILD_EXITED:
+            // The shell ended: drop its pane now. (Not handled, so that if only the program
+            // showing the pane died, the engine still says so in it.)
+            guard let pane else { return false }
+            DispatchQueue.main.async { pane.delegate?.paneClosed(pane, processAlive: false) }
+            return false
         case GHOSTTY_ACTION_START_SEARCH:
             guard let pane else { return false }
             let text = action.action.start_search.needle.map { String(cString: $0) } ?? ""

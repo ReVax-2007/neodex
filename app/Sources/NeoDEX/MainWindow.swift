@@ -262,6 +262,12 @@ final class MainWindow: NSObject, NSWindowDelegate {
         window.setFrameAutosaveName("neodex-main")
     }
 
+    /// Closing the window quits. Asked first, so Cancel (unsaved files) leaves it open.
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        NSApp.terminate(nil)
+        return false
+    }
+
     func applyTheme(_ t: Theme, opacity: Double) {
         let bg = RGB(t.bg)
         window.backgroundColor = NSColor(srgbRed: bg.r / 255, green: bg.g / 255, blue: bg.b / 255, alpha: opacity)

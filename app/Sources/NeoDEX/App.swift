@@ -55,9 +55,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             DispatchQueue.main.async { self?.focusForActiveTab(showingFile: covered) }
         }.store(in: &watchers)
         approvals.start()
+        SSHHosts.refreshTailscale()
         // The popup owns Esc and ⌘↩ while it's up, whichever view has the keyboard.
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            guard let self else { return e }
+            // Not a dialog's keys.
+            guard let self, e.window === self.main.window else { return e }
             if self.approvals.handle(e) { return nil }
             // Get It Done's keys on the TASKS tab, unless a field is being typed in.
             if self.files.tasksShown, self.ui.paletteItems == nil, !(self.main.window.firstResponder is NSText),
@@ -171,7 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         }
         sessions.kill = { [unowned self] n in attempt { try daemon.kill(n) } }
         sessions.forget = { [unowned self] n in attempt { try daemon.forget(n) } }
-        sessions.closed = { [unowned self] in focusForActiveTab(showingFile: files.active != nil || files.tasksShown) }
+        sessions.closed = { [unowned self] in focusForActiveTab(showingFile: covered) }
         ui.openSessions = { [unowned self] in showSessions(nil) }
     }
 
@@ -240,8 +242,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     }
 
     /// Keyboard to the active tab's first pane unless one of its panes has it. Again once
-    /// SwiftUI has put the terminal in the window (it can't take focus before that).
+    /// SwiftUI has put the terminal in the window (it can't take focus before that). Not
+    /// while a file or TASKS covers the terminal: keys mustn't reach a shell you can't see.
     private func focusActiveTab() {
+        guard !covered else { return }
         let tab = tabs[ui.activeTab]
         let has = (main.window.firstResponder as? NSView)?.isDescendant(of: tab.view) == true
         guard !has, let first = tab.panes.first else { return }
@@ -320,6 +324,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
 
     // MARK: Actions
 
+    /// A file or the TASKS page is shown over the terminal.
+    private var covered: Bool { files.active != nil || files.tasksShown }
+
     private func focusForActiveTab(showingFile: Bool) {
         if showingFile {
             main.window.makeFirstResponder(files.current?.keyTarget)
@@ -332,7 +339,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         files.showTerminal()
         guard let ws, ws.tabs.indices.contains(i), i != ui.activeTab else { return }
         change { $0.active = i }
-        if let first = tabs[i].panes.first { main.window.makeFirstResponder(first) }
+        if tabs.indices.contains(i), let first = tabs[i].panes.first { main.window.makeFirstResponder(first) }
     }
 
     func split(_ pane: PaneView, direction: String, before: Bool) {
@@ -381,16 +388,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             SSHHosts.arguments(q) == nil ? nil : PaletteItem(label: q, hint: "connect") { self?.connectSSH(q, remember: true) }
         }
         ui.paletteOpenings += 1
-        let hosts = SSHHosts.everything()
+        var hosts = SSHHosts.everything()
         var answers: [String: Bool] = [:]
-        var done = false
+        var checking = 0
         let show = { [weak self] in
             guard let self, self.ui.paletteItems != nil, self.ui.palettePlaceholder == placeholder else { return }
             var items = hosts.enumerated().map { i, h in
                 PaletteItem(label: h.target, hint: h.tag.isEmpty ? h.endpoint : "\(h.endpoint)  [\(h.tag)]",
                             up: answers[h.target], dim: answers[h.target] == nil) { [weak self] in self?.connectSSH(h.target, remember: h.tag == "recent") }
             }
-            if done { items = items.filter { $0.up == true } + items.filter { $0.up != true } }
+            if checking == 0 { items = items.filter { $0.up == true } + items.filter { $0.up != true } }
             if hosts.isEmpty {
                 items = [PaletteItem(label: "No hosts in ~/.ssh/config yet. Type user@host to connect.", run: {})]
             }
@@ -398,22 +405,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         }
         ui.paletteItems = []
         show()
-        let group = DispatchGroup()
-        for h in hosts {
-            DispatchQueue.global(qos: .userInitiated).async(group: group) {
-                let up = SSHHosts.answers(h.address, port: h.port)
-                DispatchQueue.main.async { MainActor.assumeIsolated { answers[h.target] = up; show() } }
+        let check: ([SSHHost]) -> Void = { list in
+            checking += list.count
+            for h in list {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let up = SSHHosts.answers(h.address, port: h.port)
+                    DispatchQueue.main.async { MainActor.assumeIsolated { answers[h.target] = up; checking -= 1; show() } }
+                }
             }
         }
-        group.notify(queue: .main) { MainActor.assumeIsolated { done = true; show() } }
+        check(hosts)
+        // Tailscale's list is the last one read; add machines that came online since.
+        SSHHosts.refreshTailscale {
+            let known = Set(hosts.map(\.target))
+            hosts = SSHHosts.everything()
+            check(hosts.filter { !known.contains($0.target) })
+            show()
+        }
     }
 
     private func editRemote(host: String?) {
         let prompt = host.map { "A file on \($0), like /etc/hosts or ~/notes.txt." } ?? "host:/path/to/file, like web:/etc/nginx/nginx.conf."
-        guard var spec = Dialogs.ask("Edit a file over SSH", prompt + " It's copied here, and copied back each time you save (⌘S). The host must let you in with a key, not a password.",
+        guard let spec = Dialogs.ask("Edit a file over SSH", prompt + " It's copied here, and copied back each time you save (⌘S). The host must let you in with a key, not a password.",
                                      placeholder: host == nil ? "host:/path" : "/path", button: "Open"), !spec.isEmpty else { return }
-        if let host { spec = host + ":" + spec }
-        guard var copy = RemoteFiles.parse(spec) else { ui.notice = "\"\(spec)\" isn't host:/path"; return }
+        guard var copy = host.map({ RemoteFiles.Copy(host: $0, path: spec) }) ?? RemoteFiles.parse(spec) else {
+            ui.notice = "\"\(spec)\" isn't host:/path"
+            return
+        }
         // scp reads ~ itself only unquoted; ~/x is relative to the remote home anyway.
         if copy.path.hasPrefix("~/") { copy = RemoteFiles.Copy(host: copy.host, path: String(copy.path.dropFirst(2))) }
         ui.notice = "Copying \(copy.spec)…"
@@ -434,8 +452,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         for (t, tab) in tabs.enumerated() {
             let title = ui.tabs.indices.contains(t) ? ui.tabs[t].title : ""
             for (i, p) in tab.panes.enumerated() {
+                // A running program would take the text as keys, so those start unticked;
+                // ssh is a prompt on the other end.
+                let program = (try? daemon.request("pane_info", ["pane": p.id]) as? [String: Any])?["program"] as? String
                 let label = "Tab \(t + 1)" + (tab.panes.count > 1 ? ", pane \(i + 1)" : "") + (title.isEmpty ? "" : ": \(title)")
-                list.append((p.id, label, true))
+                    + (program.map { " (running \($0))" } ?? "")
+                list.append((p.id, label, program == nil || program == "ssh"))
             }
         }
         guard !list.isEmpty, let b = Dialogs.broadcast(panes: list, last: lastBroadcast), !b.text.isEmpty else { return }
@@ -531,7 +553,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        files.confirmQuit() ? .terminateNow : .terminateCancel
+        guard files.hasUnsaved else { return .terminateNow }
+        DispatchQueue.main.async { [files] in
+            files.confirmDiscardAll { ok in sender.reply(toApplicationShouldTerminate: ok) }
+        }
+        return .terminateLater
     }
     /// The search bar's next or previous match, or the open file's.
     @objc func findNextAction(_ sender: NSMenuItem) {
@@ -583,6 +609,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             }
             return "\(error)"
         }
+        files.showTerminal() // so you see it run
         main.window.makeFirstResponder(pane)
         return nil
     }
@@ -620,6 +647,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
 
     private func openPalette() {
         side.commands?.load(ifNeeded: true)
+        SSHHosts.refreshTailscale() // for the next time it opens
         ui.paletteOpenings += 1
         ui.paletteItems = paletteItems()
     }
@@ -628,7 +656,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         ui.paletteItems = nil
         ui.palettePlaceholder = nil
         ui.paletteTyped = nil
-        if let p = lastFocused ?? tabs[ui.activeTab].panes.first { main.window.makeFirstResponder(p) }
+        focusForActiveTab(showingFile: covered)
     }
 
     private func paletteItems() -> [PaletteItem] {

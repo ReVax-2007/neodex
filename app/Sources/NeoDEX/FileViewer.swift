@@ -27,7 +27,9 @@ final class FileDoc: NSObject, ObservableObject, NSTextViewDelegate {
 
     let path: String
     /// Set when this is a local copy of a file on an SSH host: saving uploads it back.
-    var remote: RemoteFiles.Copy?
+    var remote: RemoteFiles.Copy? { didSet { remoteBase = FileManager.default.contents(atPath: path) } }
+    /// What the host's file held when it was last copied here or saved there.
+    private var remoteBase: Data?
     var name: String { (path as NSString).lastPathComponent }
     /// Where the file lives, for the header: `host:path` for a remote copy.
     var location: String { remote?.spec ?? path }
@@ -53,6 +55,9 @@ final class FileDoc: NSObject, ObservableObject, NSTextViewDelegate {
     /// Kept for the doc's life, so undo history and scroll survive switching tabs.
     let scroll: NSScrollView
     let textView: NSTextView
+    /// Its own: the window's would mix every file's edits.
+    private let undo = UndoManager()
+    func undoManager(for view: NSTextView) -> UndoManager? { undo }
 
     init(path: String, palette p: Palette, font: NSFont) {
         self.path = path
@@ -144,8 +149,10 @@ final class FileDoc: NSObject, ObservableObject, NSTextViewDelegate {
                 }
             }
             DispatchQueue.main.async { [self] in
+                if dirty { return } // typed in while it was being read again
                 diskStamp = stamp
                 if case .text = loaded.0 {
+                    undo.removeAllActions() // they refer to the old text
                     textView.string = loaded.1
                     // Compare against the text view's own copy, so a fresh file never shows as modified.
                     saved = textView.string
@@ -170,46 +177,61 @@ final class FileDoc: NSObject, ObservableObject, NSTextViewDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
-    /// True when the file ends up with no unsaved edits.
-    @discardableResult
-    func save() -> Bool {
-        guard case .text = mode, !saving else { return !dirty }
-        guard dirty else { return true }
-        if Self.modified(path) != diskStamp {
-            let a = NSAlert()
-            a.messageText = "\(name) changed on disk since you opened it."
-            a.informativeText = "Saving replaces those changes with yours."
-            a.addButton(withTitle: "Save Anyway")
-            a.addButton(withTitle: "Cancel")
-            guard a.runModal() == .alertFirstButtonReturn else { return false }
+    /// Save, then say whether the file ended up with no unsaved edits. A file on an SSH host
+    /// counts as saved once it's there.
+    func save(_ then: @escaping (Bool) -> Void = { _ in }) {
+        guard case .text = mode, dirty else { return then(!dirty) }
+        guard !saving else { return then(false) }
+        if remote == nil, Self.modified(path) != diskStamp {
+            guard confirm("\(name) changed on disk since you opened it.", "Saving replaces those changes with yours.") else { return then(false) }
         }
-        saving = true
-        defer { saving = false }
         let text = textView.string
         let r: CoreAnswer<Bool?>? = Core.decode(neodex_write_text_file(path, text))
         if let e = r?.error ?? (r == nil ? "unknown error" : nil) {
             note = "Couldn't save: \(e). Your edits are still here; press ⌘S to try again."
-            return false
+            return then(false)
         }
-        saved = text
         diskStamp = Self.modified(path)
+        if let remote { return upload(text, to: remote, base: remoteBase ?? Data(), then) }
+        didSave(text)
+        then(!dirty)
+    }
+
+    private func didSave(_ text: String) {
+        saved = text
         dirty = textView.string != saved
         note = ""
-        if let remote {
-            note = "Uploading to \(remote.host)…"
-            RemoteFiles.push(path, to: remote) { [weak self] err in
-                guard let self else { return }
-                // A failed upload leaves the edit saved here but not there: say so, keep it marked.
-                if let err {
-                    self.note = "Saved here, but not uploaded to \(remote.host): \(err). Press ⌘S to try again."
-                    self.saved = ""
-                    self.dirty = true
-                } else if self.note.hasPrefix("Uploading") {
-                    self.note = ""
-                }
+    }
+
+    /// The edits stay marked unsaved until the host has them.
+    private func upload(_ text: String, to remote: RemoteFiles.Copy, base: Data?, _ then: @escaping (Bool) -> Void) {
+        saving = true
+        note = "Uploading to \(remote.host)…"
+        RemoteFiles.push(path, to: remote, base: base) { [self] result in
+            saving = false
+            switch result {
+            case .done:
+                remoteBase = FileManager.default.contents(atPath: path)
+                didSave(text)
+                then(!dirty)
+            case .failed(let e):
+                note = "Not saved on \(remote.host): \(e). Your edits are still here; press ⌘S to try again."
+                then(false)
+            case .changed(let what):
+                note = ""
+                guard confirm("\(name) changed on \(remote.host) since you opened it.", what + " Saving replaces it with yours.") else { return then(false) }
+                upload(text, to: remote, base: nil, then)
             }
         }
-        return !dirty
+    }
+
+    private func confirm(_ title: String, _ info: String) -> Bool {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = info
+        a.addButton(withTitle: "Save Anyway")
+        a.addButton(withTitle: "Cancel")
+        return a.runModal() == .alertFirstButtonReturn
     }
 
     /// Once SwiftUI has put the editor in the window, give it the keyboard if this tab is
@@ -274,31 +296,34 @@ final class OpenFiles: ObservableObject {
 
     /// Closes a file tab, asking first when it has unsaved edits.
     func close(_ path: String) {
-        guard let doc = docs.first(where: { $0.path == path }), confirmDiscard([doc]) else { return }
-        let i = docs.firstIndex { $0 === doc }!
-        docs.remove(at: i)
-        if active == path { active = docs.isEmpty ? nil : docs[min(i, docs.count - 1)].path }
+        guard let doc = docs.first(where: { $0.path == path }) else { return }
+        confirmDiscard([doc]) { [weak self] ok in
+            guard ok, let self, let i = self.docs.firstIndex(where: { $0 === doc }) else { return }
+            self.docs.remove(at: i)
+            if self.active == path { self.active = self.docs.isEmpty ? nil : self.docs[min(i, self.docs.count - 1)].path }
+        }
     }
 
-    /// Before quitting: true when nothing unsaved is left (saved, discarded, or none).
-    func confirmQuit() -> Bool { confirmDiscard(docs) }
+    var hasUnsaved: Bool { docs.contains(where: \.dirty) }
 
-    private func confirmDiscard(_ list: [FileDoc]) -> Bool {
-        for doc in list where doc.dirty {
-            active = doc.path
-            let a = NSAlert()
-            a.messageText = "Save your changes to \(doc.name)?"
-            a.informativeText = "Your changes are lost if you don't save them."
-            a.addButton(withTitle: "Save")
-            a.addButton(withTitle: "Cancel")
-            a.addButton(withTitle: "Don't Save").hasDestructiveAction = true
-            switch a.runModal() {
-            case .alertFirstButtonReturn: if !doc.save() { return false }
-            case .alertThirdButtonReturn: continue
-            default: return false
-            }
+    /// Before quitting: true when nothing unsaved is left (saved, discarded, or none).
+    func confirmDiscardAll(_ then: @escaping (Bool) -> Void) { confirmDiscard(docs, then) }
+
+    private func confirmDiscard(_ list: [FileDoc], _ then: @escaping (Bool) -> Void) {
+        guard let doc = list.first(where: \.dirty) else { return then(true) }
+        let rest = Array(list.drop { $0 !== doc }.dropFirst())
+        active = doc.path
+        let a = NSAlert()
+        a.messageText = "Save your changes to \(doc.name)?"
+        a.informativeText = "Your changes are lost if you don't save them."
+        a.addButton(withTitle: "Save")
+        a.addButton(withTitle: "Cancel")
+        a.addButton(withTitle: "Don't Save").hasDestructiveAction = true
+        switch a.runModal() {
+        case .alertFirstButtonReturn: doc.save { [self] ok in ok ? confirmDiscard(rest, then) : then(false) }
+        case .alertThirdButtonReturn: confirmDiscard(rest, then)
+        default: then(false)
         }
-        return true
     }
 }
 
