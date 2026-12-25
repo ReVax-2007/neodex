@@ -238,6 +238,7 @@ struct TabButton: View {
         HStack(spacing: 8) {
             if let color { RoundedRectangle(cornerRadius: 1.5).fill(color).frame(width: 8, height: 8).accessibilityLabel(tab.color ?? "") }
             Text(tab.title).lineLimit(1).truncationMode(.tail)
+            if tab.zoomed { Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 9)).help("One pane is zoomed (⇧⌘↩)").accessibilityLabel("zoomed") }
             if tab.bell { Image(systemName: "bell.fill").font(.system(size: 9)).foregroundColor(p.warn).accessibilityLabel("bell rang") }
             if closable {
                 Button { ui.closeTab(index) } label: {

@@ -5,7 +5,7 @@ import AppKit
 /// Lays out a tab: the split tree fills it, floating panes sit at their percent frames.
 final class TabView: NSView {
     var root: NSView?
-    var floating: [(PaneView, Floating)] = []
+    var floating: [FloatingFrame] = []
     var showFloating = true
     /// Split sizes to set once the tab has its real size (it has none until it's in the window).
     var pendingSizes: ((NSView) -> Void)?
@@ -20,8 +20,10 @@ final class TabView: NSView {
             root.layoutSubtreeIfNeeded()
             apply(root)
         }
-        for (view, f) in floating {
+        for view in floating {
+            let f = view.place
             view.isHidden = !showFloating
+            view.pane.isHidden = !showFloating
             view.frame = NSRect(
                 x: bounds.width * f.x / 100, y: bounds.height * f.y / 100,
                 width: bounds.width * f.width / 100, height: bounds.height * f.height / 100
@@ -45,26 +47,46 @@ private final class DividerSplitView: NSSplitView {
 final class TabController {
     let view = TabView()
     private(set) var tab: Tab?
-    /// A divider was dragged: the tab with its splits' new percentages, to save.
+    /// A divider or a floating pane was dragged: the tab with its new places, to save.
     var onResize: ((Tab) -> Void)?
+    /// The pane filling the tab, with the others out of sight. Ends when a pane comes or goes.
+    private(set) var zoomed: PaneView?
+    /// The panes in the splits, in order.
+    private var tiled: [PaneView] = []
 
-    func show(_ tab: Tab, accent: NSColor, pane: (UInt32) -> PaneView) {
-        guard self.tab != tab else { return }
+    func show(_ tab: Tab, zoom: PaneView?? = nil, accent: NSColor, background: NSColor, pane: (UInt32) -> PaneView) {
+        guard self.tab != tab || zoom != nil else { return }
+        if let zoom { zoomed = zoom } else if self.tab?.paneIds != tab.paneIds { zoomed = nil }
         self.tab = tab
         view.subviews.forEach { $0.removeFromSuperview() }
+        tiled = tab.root.paneIds.map(pane)
+        for p in tiled { p.isHidden = false }
+        if let z = zoomed {
+            z.isHidden = false
+            z.layer?.borderWidth = 0
+            z.layer?.cornerRadius = 0
+            view.addSubview(z)
+            view.root = z
+            view.floating = []
+            view.needsLayout = true
+            view.layoutSubtreeIfNeeded()
+            return
+        }
         let root = build(tab.root, pane: pane)
         view.addSubview(root)
         view.root = root
         view.floating = tab.floating.compactMap { f in
             guard let id = f.pane else { return nil }
-            let v = pane(id)
-            v.wantsLayer = true
-            v.layer?.borderWidth = 1
-            v.layer?.borderColor = accent.cgColor
-            v.layer?.cornerRadius = 4
-            v.layer?.masksToBounds = true
+            let v = FloatingFrame(pane(id), f)
+            v.colors(accent: accent, background: background)
+            v.moved = { [weak self, weak v] _, done in
+                guard let self, let v else { return }
+                self.view.needsLayout = true
+                self.view.window?.invalidateCursorRects(for: v)
+                if done { self.floatingMoved(id, v.place) }
+            }
             view.addSubview(v)
-            return (v, f)
+            return v
         }
         let node = tab.root
         view.pendingSizes = { [weak self] v in self?.applySizes(v, node) }
@@ -72,8 +94,15 @@ final class TabController {
         view.layoutSubtreeIfNeeded()
     }
 
-    func setAccent(_ c: NSColor) {
-        for (v, _) in view.floating { v.layer?.borderColor = c.cgColor }
+    func setColors(accent: NSColor, background: NSColor) {
+        for v in view.floating { v.colors(accent: accent, background: background) }
+    }
+
+    private func floatingMoved(_ id: UInt32, _ place: Floating) {
+        guard var t = tab, let i = t.floating.firstIndex(where: { $0.pane == id }) else { return }
+        t.floating[i] = place
+        tab = t // already on screen
+        onResize?(t)
     }
 
     private func build(_ node: Node, pane: (UInt32) -> PaneView) -> NSView {
@@ -135,12 +164,8 @@ final class TabController {
         }
     }
 
-    /// Tiled panes in order, then visible floating ones.
-    var panes: [PaneView] {
-        func collect(_ v: NSView) -> [PaneView] {
-            if let p = v as? PaneView { return [p] }
-            return v.subviews.flatMap(collect)
-        }
-        return (view.root.map(collect) ?? []) + view.floating.map(\.0).filter { !$0.isHidden }
-    }
+    /// Tiled panes in order (behind a zoomed one too), then visible floating ones.
+    var panes: [PaneView] { tiled + view.floating.map(\.pane).filter { !$0.isHidden } }
+    /// The one to focus when the tab is shown.
+    var front: PaneView? { zoomed ?? tiled.first }
 }

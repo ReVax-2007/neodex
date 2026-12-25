@@ -105,6 +105,9 @@ final class Engine {
                 && action.action.goto_split != GHOSTTY_GOTO_SPLIT_LEFT
                 && action.action.goto_split != GHOSTTY_GOTO_SPLIT_UP
             DispatchQueue.main.async { delegate.focusNeighbour(of: pane, next: next) }
+        case GHOSTTY_ACTION_TOGGLE_SPLIT_ZOOM:
+            guard let pane else { return false }
+            DispatchQueue.main.async { delegate.toggleZoom(pane) }
         case GHOSTTY_ACTION_GOTO_TAB:
             let to = action.action.goto_tab
             DispatchQueue.main.async {

@@ -12,6 +12,8 @@ struct TabInfo: Identifiable, Equatable {
     var color: String?
     /// The bell rang in it while another tab was showing.
     var bell = false
+    /// One of its panes fills it, hiding the others.
+    var zoomed = false
 }
 
 @MainActor

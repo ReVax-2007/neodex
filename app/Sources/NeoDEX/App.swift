@@ -133,12 +133,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         Engine.shared?.reload(config: ui.engineConfig)
         main.applyTheme(t, opacity: ui.config.backgroundOpacity ?? 1)
         files.themeChanged(t)
-        for c in tabs { c.setAccent(NSColor(srgbRed: RGB(t.accent).r / 255, green: RGB(t.accent).g / 255, blue: RGB(t.accent).b / 255, alpha: 1)) }
+        for c in tabs { c.setColors(accent: accent, background: paneBackground) }
     }
 
-    private var accent: NSColor {
-        let a = RGB(ui.theme.accent)
-        return NSColor(srgbRed: a.r / 255, green: a.g / 255, blue: a.b / 255, alpha: 1)
+    private var accent: NSColor { Self.color(ui.theme.accent) }
+    private var paneBackground: NSColor { Self.color(ui.theme.bg) }
+
+    private static func color(_ hex: String) -> NSColor {
+        let c = RGB(hex)
+        return NSColor(srgbRed: c.r / 255, green: c.g / 255, blue: c.b / 255, alpha: 1)
     }
 
     // MARK: Sessions
@@ -225,14 +228,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             // Save divider drags, so the sizes come back next time.
             c.onResize = { [weak self, weak c] t in
                 guard let self, let c, let i = self.tabs.firstIndex(where: { $0 === c }) else { return }
-                self.change { w in if w.tabs.indices.contains(i) { w.tabs[i].root = t.root } }
+                self.change { w in if w.tabs.indices.contains(i) { w.tabs[i].root = t.root; w.tabs[i].floating = t.floating } }
             }
             tabs.append(c)
         }
         if tabs.count > ws.tabs.count { tabs.removeLast(tabs.count - ws.tabs.count) }
         for (i, tab) in ws.tabs.enumerated() {
             tabs[i].view.showFloating = showFloating
-            tabs[i].show(tab, accent: accent, pane: pane)
+            tabs[i].show(tab, accent: accent, background: paneBackground, pane: pane)
         }
         let live = Set(ws.tabs.flatMap(\.paneIds))
         if let s = search.pane, !ws.tabs[min(max(ws.active, 0), ws.tabs.count - 1)].paneIds.contains(s.id) { search.close(focusing: false) }
@@ -256,7 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         guard !covered else { return }
         let tab = tabs[ui.activeTab]
         let has = (main.window.firstResponder as? NSView)?.isDescendant(of: tab.view) == true
-        guard !has, let first = tab.panes.first else { return }
+        guard !has, let first = tab.front else { return }
         if first.window != nil {
             main.window.makeFirstResponder(first)
         } else {
@@ -275,7 +278,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             let first = t.paneIds.first.flatMap { panes[$0] }
             let title = [t.givenName, focused?.title, first?.title, t.name].compactMap { $0 }.first { !$0.isEmpty } ?? "tab \(i + 1)"
             if i == ui.activeTab { belled.subtract(t.paneIds) }
-            return TabInfo(id: i, title: title, name: t.givenName, color: t.color, bell: !belled.isDisjoint(with: t.paneIds))
+            return TabInfo(id: i, title: title, name: t.givenName, color: t.color, bell: !belled.isDisjoint(with: t.paneIds),
+                           zoomed: tabs.indices.contains(i) && tabs[i].zoomed != nil)
         }
     }
 
@@ -352,7 +356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     private func focusForActiveTab(showingFile: Bool) {
         if showingFile {
             main.window.makeFirstResponder(files.current?.keyTarget)
-        } else if let p = lastFocused ?? tabs[ui.activeTab].panes.first {
+        } else if let p = lastFocused ?? tabs[ui.activeTab].front {
             main.window.makeFirstResponder(p)
         }
     }
@@ -361,7 +365,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         files.showTerminal()
         guard let ws, ws.tabs.indices.contains(i), i != ui.activeTab else { return }
         change { $0.active = i }
-        if tabs.indices.contains(i), let first = tabs[i].panes.first { main.window.makeFirstResponder(first) }
+        if tabs.indices.contains(i), let first = tabs[i].front { main.window.makeFirstResponder(first) }
     }
 
     func stepTab(_ by: Int) {
@@ -546,10 +550,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         ui.typingInto = shown ? peers(of: nil).count : 0
     }
 
-    /// The panes in on it, less one. Hidden floating panes are left out: you can't see them.
+    /// The panes in on it, less one. Hidden floating panes, and ones behind a zoomed pane, are left out: you can't see them.
     private func peers(of pane: PaneView?) -> [PaneView] {
         if let pane, !typingInto.contains(pane.id) { return [] }
-        return typingInto.sorted().compactMap { panes[$0] }.filter { $0 !== pane && !$0.isHidden }
+        return typingInto.sorted().compactMap { panes[$0] }.filter { $0 !== pane && !$0.isHidden && $0.window != nil }
     }
 
     private var lastBroadcast = ""
@@ -643,7 +647,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         }
         DispatchQueue.main.async { [weak self] in self?.updateTypingInto() } // once they're hidden or shown
         if !showFloating, let f = focusedPane, tabs.contains(where: { $0.view.floating.contains { $0.0 === f } }),
-           let first = tabs[ui.activeTab].panes.first {
+           let first = tabs[ui.activeTab].front {
             main.window.makeFirstResponder(first)
         }
     }
@@ -688,10 +692,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         confirmAndKill(ws.tabs[t].paneIds, what: "this tab")
     }
 
+    /// ⇧⌘↩: this pane fills the tab, or goes back to its place.
+    func toggleZoom(_ pane: PaneView) {
+        guard let ws, let i = ws.tabIndex(of: pane.id), tabs.indices.contains(i) else { return }
+        let c = tabs[i]
+        guard c.zoomed != nil || ws.tabs[i].paneIds.count > 1 else { return }
+        c.show(ws.tabs[i], zoom: .some(c.zoomed == nil ? pane : nil), accent: accent, background: paneBackground) { panes[$0] ?? pane }
+        if i == ui.activeTab { main.window.makeFirstResponder(pane) }
+        updateTitles()
+        updateTypingInto()
+    }
+
     func focusNeighbour(of pane: PaneView, next: Bool) {
         guard let c = tabs.first(where: { pane.isDescendant(of: $0.view) }) else { return }
         let all = c.panes
         guard let i = all.firstIndex(where: { $0 === pane }), all.count > 1 else { return }
+        if c.zoomed != nil { toggleZoom(pane) }
         main.window.makeFirstResponder(all[(i + (next ? 1 : all.count - 1)) % all.count])
     }
 
@@ -699,7 +715,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     /// anything half-typed). Refused while a program runs there, since it would get the
     /// keys; `insert` only types it. nil, or why not.
     private func run(_ line: String, insert: Bool) -> String? {
-        guard let pane = lastFocused ?? tabs[ui.activeTab].panes.first else { return "No terminal pane to run it in" }
+        guard let pane = lastFocused ?? tabs[ui.activeTab].front else { return "No terminal pane to run it in" }
         do {
             if insert {
                 try daemon.input(pane.id, line)
@@ -781,6 +797,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             PaletteItem(label: "Close pane", hint: "⌘W") { [weak self] in if let pane { self?.confirmAndKill([pane.id], what: "this pane") } },
             PaletteItem(label: "Next pane", hint: "⌘]") { [weak self] in if let pane { self?.focusNeighbour(of: pane, next: true) } },
             PaletteItem(label: "Previous pane", hint: "⌘[") { [weak self] in if let pane { self?.focusNeighbour(of: pane, next: false) } },
+            PaletteItem(label: "Zoom this pane, or put it back", hint: "⇧⌘↩") { [weak self] in if let pane { self?.toggleZoom(pane) } },
             PaletteItem(label: "Find in this pane", hint: "⌘F") { pane?.perform("start_search") },
             PaletteItem(label: "New floating pane", hint: "⌥⌘F") { [weak self] in self?.newFloatingPane(nil) },
             PaletteItem(label: "Show or hide floating panes", hint: "⇧⌘F") { [weak self] in self?.toggleFloatingPanes(nil) },
