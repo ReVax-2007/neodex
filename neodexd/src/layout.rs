@@ -135,8 +135,15 @@ pub fn parse_layout(text: &str, home: &Path, base: &Path) -> Result<Workspace, S
     let mut ws = Workspace { tabs, active: 0 };
     validate(&ws)?;
     for tab in &mut ws.tabs {
+        let name = tab.name.clone();
+        for (_, _, run) in slots_mut(tab) {
+            // The terminal's limit for one line typed before the shell is ready is 1024.
+            if run.as_deref().is_some_and(|r| r.lines().any(|l| l.len() > 1000)) {
+                return Err(format!("{name}: a run command has a line over 1000 characters; put it in a script and run that"));
+            }
+        }
         let tab_cwd = tab.root.cwd.as_deref().map(|c| resolve(c, home, &root_cwd)).unwrap_or_else(|| root_cwd.clone());
-        resolve_tree(&mut tab.root, home, &tab_cwd);
+        resolve_tree(&mut tab.root, home, &root_cwd);
         for f in &mut tab.floating {
             let c = f.cwd.as_deref().map(|c| resolve(c, home, &tab_cwd)).unwrap_or_else(|| tab_cwd.clone());
             f.cwd = Some(c.to_string_lossy().into_owned());
@@ -256,16 +263,25 @@ pub fn remove_pane(ws: &mut Workspace, id: u32) -> bool {
         }
         n.panes.is_empty() && n.pane.is_none() && n.run.is_none() && n.cwd.is_none()
     }
-    for t in &mut ws.tabs {
+    let mut gone = Vec::new();
+    for (i, t) in ws.tabs.iter_mut().enumerate() {
         t.floating.retain(|f| f.pane != Some(id));
         if prune(&mut t.root, id) {
-            t.root = Node::default();
+            // A tab always has a tiled pane: a floating one takes the place.
+            if t.floating.is_empty() {
+                gone.push(i);
+            } else {
+                let f = t.floating.remove(0);
+                t.root = Node { pane: f.pane, cwd: f.cwd, run: f.run, ..Node::default() };
+            }
         }
     }
-    ws.tabs.retain(|t| !(t.root == Node::default() && t.floating.is_empty()));
-    if ws.active >= ws.tabs.len() {
-        ws.active = ws.tabs.len().saturating_sub(1);
+    for &i in gone.iter().rev() {
+        ws.tabs.remove(i);
     }
+    // Stay on the same tab; if it's the one that went, the next one.
+    ws.active -= gone.iter().filter(|i| **i < ws.active).count();
+    ws.active = ws.active.min(ws.tabs.len().saturating_sub(1));
     !ws.tabs.is_empty()
 }
 
@@ -369,6 +385,33 @@ direction = "right"
         assert_eq!(ws.tabs.len(), 1);
         assert!(remove_pane(&mut ws, 1));
         assert!(!remove_pane(&mut ws, 3), "last pane: workspace empty");
+    }
+
+    #[test]
+    fn a_floating_pane_takes_an_empty_tabs_place_and_the_shown_tab_stays() {
+        let mut ws = parse("[[tabs]]\n[[tabs]]\n[[tabs.floating]]\nrun = \"htop\"\n[[tabs]]").unwrap();
+        let mut n = 1;
+        for t in &mut ws.tabs {
+            for (id, ..) in slots_mut(t) {
+                *id = Some(n);
+                n += 1;
+            }
+        }
+        ws.active = 1;
+        assert!(remove_pane(&mut ws, 2)); // tab 2's tiled pane; 3 floats over it
+        assert_eq!((ws.tabs[1].root.pane, ws.tabs[1].root.run.as_deref(), ws.tabs[1].floating.len()), (Some(3), Some("htop"), 0));
+        assert!(remove_pane(&mut ws, 1)); // an earlier tab goes
+        assert_eq!((ws.tabs.len(), ws.active), (2, 0), "still on the tab with pane 3");
+        assert!(remove_pane(&mut ws, 3)); // the shown one goes: the next
+        assert_eq!(ws.active, 0);
+    }
+
+    #[test]
+    fn relative_folders_and_long_commands() {
+        let mut ws = parse("cwd = \"/code\"\n[[tabs]]\ncwd = \"api\"\n[[tabs.panes]]\ncwd = \"src\"\n[[tabs.panes]]").unwrap();
+        let dirs: Vec<_> = slots_mut(&mut ws.tabs[0]).into_iter().map(|(_, c, _)| c.clone().unwrap()).collect();
+        assert_eq!(dirs, ["/code/api/src", "/code/api"]);
+        assert!(parse(&format!("[[tabs]]\nrun = \"{}\"", "x".repeat(1001))).unwrap_err().contains("script"));
     }
 
     #[test]

@@ -13,7 +13,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use serde_json::{json, Value};
@@ -51,7 +51,18 @@ struct Pane {
     ring: Ring,
     clients: Vec<(u64, UnixStream)>,
     size: (u16, u16),
+    started: Instant,
+    /// Something was typed into it.
+    typed: bool,
+    /// The shell has exited and been reaped, so its pid means nothing any more.
+    reaped: Arc<AtomicBool>,
 }
+
+/// A shell that ends sooner than this, with nothing typed into it, didn't really start (a
+/// login file that fails, a wrong $SHELL): not a reason to change or delete the saved workspace.
+const STARTED_AFTER: Duration = Duration::from_secs(3);
+/// How long a closed pane's shell gets to end before it's killed outright.
+const KILL_AFTER: Duration = Duration::from_secs(3);
 
 struct State {
     panes: HashMap<u32, Pane>,
@@ -78,6 +89,7 @@ fn lock(s: &Shared) -> MutexGuard<'_, State> {
 
 /// Run the daemon on `dir`'s socket until a `stop` request. Fails if one already runs there.
 pub fn serve(dir: &Path) -> io::Result<()> {
+    raise_file_limit();
     paths::prepare(dir)?;
     let sock = paths::socket(dir);
     if sock.exists() {
@@ -147,6 +159,18 @@ pub fn serve(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Each pane takes up to six file descriptors; macOS starts programs with room for 256.
+fn raise_file_limit() {
+    // SAFETY: plain calls on a local struct.
+    unsafe {
+        let mut l = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) == 0 && l.rlim_cur < 10240 {
+            l.rlim_cur = l.rlim_max.min(10240);
+            libc::setrlimit(libc::RLIMIT_NOFILE, &l);
+        }
+    }
+}
+
 fn same_user(s: &UnixStream) -> bool {
     let (mut uid, mut gid) = (0, 0);
     // SAFETY: a connected socket's fd and two out-params.
@@ -214,6 +238,7 @@ fn attach(mut r: BufReader<UnixStream>, mut w: UnixStream, shared: &Shared, pane
         let Some(p) = st.panes.get_mut(&pane) else { break Ok(()) };
         match kind {
             proto::INPUT => {
+                p.typed = true;
                 let w = p.writer.clone();
                 drop(st);
                 let _ = type_into(&w, &data);
@@ -271,6 +296,7 @@ fn spawn_pane(shared: &Shared, st: &mut State, ws: &str, cwd: Option<&str>, run:
     drop(pair.slave);
     let mut killer = child.clone_killer();
     let pid = child.process_id();
+    let reaped = Arc::new(AtomicBool::new(false));
     st.next_pane += 1;
     st.panes.insert(id, Pane {
         ws: ws.to_string(),
@@ -281,6 +307,9 @@ fn spawn_pane(shared: &Shared, st: &mut State, ws: &str, cwd: Option<&str>, run:
         ring: Ring(VecDeque::new()),
         clients: Vec::new(),
         size: (80, 24),
+        started: Instant::now(),
+        typed: false,
+        reaped: reaped.clone(),
     });
 
     // Output: into the replay buffer and to every attached terminal. Then the exit.
@@ -295,7 +324,9 @@ fn spawn_pane(shared: &Shared, st: &mut State, ws: &str, cwd: Option<&str>, run:
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         let mut st = lock(&shared2);
-                        let Some(p) = st.panes.get_mut(&id) else { break };
+                        // Closed on request. Read on: macOS keeps an exiting program around
+                        // until its last output has been read.
+                        let Some(p) = st.panes.get_mut(&id) else { continue };
                         p.ring.push(&buf[..n]);
                         p.clients.retain_mut(|(_, s)| {
                             let ok = proto::write_frame(s, proto::OUTPUT, &buf[..n]).is_ok();
@@ -310,6 +341,7 @@ fn spawn_pane(shared: &Shared, st: &mut State, ws: &str, cwd: Option<&str>, run:
                 }
             }
             let code = child.wait().map(|s| s.exit_code() as i32).unwrap_or(-1);
+            reaped.store(true, Ordering::SeqCst);
             pane_ended(&shared2, id, code);
         });
     if let Err(e) = spawned {
@@ -319,16 +351,24 @@ fn spawn_pane(shared: &Shared, st: &mut State, ws: &str, cwd: Option<&str>, run:
         return Err(e.to_string());
     }
 
-    // A command to run: typed into the shell, which reads it once it's ready. It fits in the
-    // pty's input buffer, so this doesn't block while the state lock is held.
+    // A command to run: typed into the shell, which reads it once it's ready. On its own
+    // thread: a long one fills the pty's input buffer, and blocking here, with the state lock
+    // held, would stop every pane.
     if let Some(run) = run.filter(|r| !r.trim().is_empty()) {
-        let _ = type_into(&writer, format!("{run}\r").as_bytes());
+        let text = format!("{run}\r");
+        let typed = std::thread::Builder::new().name(format!("run-{id}")).spawn(move || {
+            let _ = type_into(&writer, text.as_bytes());
+        });
+        if let Err(e) = typed {
+            eprintln!("neodexd: pane {id}: couldn't type its command: {e}");
+        }
     }
     Ok(id)
 }
 
 /// A shell exited on its own: tell its terminals, take it out of its workspace. The last
-/// pane ending ends the workspace (its saved copy goes too: you closed it).
+/// pane ending ends the workspace (its saved copy goes too: you closed it). A shell that
+/// never got going leaves the saved copy as it was, so it can be brought back once fixed.
 fn pane_ended(shared: &Shared, id: u32, code: i32) {
     let mut st = lock(shared);
     let Some(mut p) = st.panes.remove(&id) else { return }; // killed on request: already handled
@@ -337,18 +377,34 @@ fn pane_ended(shared: &Shared, id: u32, code: i32) {
         let _ = s.shutdown(std::net::Shutdown::Both);
     }
     let name = p.ws.clone();
+    let started = p.typed || p.started.elapsed() >= STARTED_AFTER;
     let Some(ws) = st.workspaces.get_mut(&name) else { return };
     if layout::remove_pane(ws, id) {
-        save(&st, &name);
+        if started {
+            save(&st, &name);
+        }
     } else {
         st.workspaces.remove(&name);
-        let _ = std::fs::remove_file(paths::saved(&st.dir, &name));
+        if started {
+            let _ = std::fs::remove_file(paths::saved(&st.dir, &name));
+        }
     }
 }
 
 fn end_pane(st: &mut State, id: u32) {
     if let Some(mut p) = st.panes.remove(&id) {
         let _ = p.killer.kill();
+        // That's a hangup, which a shell can ignore; it would run on where nobody sees it.
+        if let Some(pid) = p.pid {
+            let reaped = p.reaped.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(KILL_AFTER);
+                if !reaped.load(Ordering::SeqCst) {
+                    // SAFETY: not reaped, so the pid is still this shell's.
+                    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+                }
+            });
+        }
         for (_, s) in &mut p.clients {
             let _ = proto::write_frame(s, proto::EXIT, &(-1i32).to_be_bytes());
             let _ = s.shutdown(std::net::Shutdown::Both);
@@ -410,6 +466,11 @@ fn load_saved(dir: &Path, name: &str) -> Result<Workspace, String> {
     Ok(ws)
 }
 
+/// The running workspace whose saved file `name` would share: macOS's file names ignore case.
+fn running_as(st: &State, name: &str) -> Option<String> {
+    st.workspaces.keys().find(|n| n.eq_ignore_ascii_case(name)).cloned()
+}
+
 fn saved_names(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(paths::saved_dir(dir))
         .into_iter()
@@ -450,7 +511,12 @@ fn run(shared: &Shared, req: Request) -> Result<Value, String> {
     if let Request::Input { pane, text } = req {
         // Written outside the state lock, and given a second at most: the write blocks while
         // the pane's program isn't reading, and the caller (the app) is waiting.
-        let w = lock(shared).panes.get(&pane).ok_or(format!("no pane {pane}"))?.writer.clone();
+        let w = {
+            let mut st = lock(shared);
+            let p = st.panes.get_mut(&pane).ok_or(format!("no pane {pane}"))?;
+            p.typed = true;
+            p.writer.clone()
+        };
         let stuck = || Err(format!("pane {pane} isn't reading its input"));
         if matches!(w.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
             return stuck(); // an earlier write is still waiting
@@ -579,8 +645,8 @@ fn run(shared: &Shared, req: Request) -> Result<Value, String> {
             Ok(Value::Null)
         }
         Request::Resurrect { name } => {
-            if st.workspaces.contains_key(&name) {
-                return Err(format!("workspace \"{name}\" is already running"));
+            if let Some(n) = running_as(st, &name) {
+                return Err(format!("workspace \"{n}\" is already running"));
             }
             layout::check_name(&name)?;
             let mut ws = load_saved(&st.dir, &name)?;
@@ -591,8 +657,8 @@ fn run(shared: &Shared, req: Request) -> Result<Value, String> {
         }
         Request::Forget { name } => {
             layout::check_name(&name)?;
-            if st.workspaces.contains_key(&name) {
-                return Err(format!("workspace \"{name}\" is running: kill it first"));
+            if let Some(n) = running_as(st, &name) {
+                return Err(format!("workspace \"{n}\" is running: kill it first"));
             }
             std::fs::remove_file(paths::saved(&st.dir, &name)).map_err(|_| format!("no saved workspace \"{name}\""))?;
             Ok(Value::Null)
@@ -600,7 +666,7 @@ fn run(shared: &Shared, req: Request) -> Result<Value, String> {
         Request::Rename { name, to } => {
             layout::check_name(&name)?;
             layout::check_name(&to)?;
-            if st.workspaces.contains_key(&to) || paths::saved(&st.dir, &to).exists() {
+            if running_as(st, &to).is_some() || paths::saved(&st.dir, &to).exists() {
                 return Err(format!("\"{to}\" is taken"));
             }
             let live = st.workspaces.remove(&name);

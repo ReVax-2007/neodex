@@ -209,3 +209,38 @@ fn a_layout_cant_drop_a_running_pane() {
     let _ = ask(&mut c, Request::Kill { name: "w".into() });
     let _ = c.request(&Request::Stop);
 }
+
+#[test]
+fn long_start_commands_dont_stall_the_daemon_and_closed_shells_end() {
+    std::env::set_var("NEODEXD_SHELL", "/bin/sh");
+    let tmp = tempfile::Builder::new().prefix("nd").tempdir_in("/tmp").unwrap();
+    let dir = tmp.path().to_path_buf();
+    {
+        let dir = dir.clone();
+        std::thread::spawn(move || neodexd::server::serve(&dir).unwrap());
+    }
+    let mut c = Control::new(wait_for_socket(&dir)).unwrap();
+    ask(&mut c, Request::Create { name: "main".into(), layout: None, cwd: None });
+    // 10 KB in 200 lines: more than a pty holds before the shell reads it.
+    let run = (0..200).map(|i| format!("echo line-{i}-{}", "x".repeat(40))).collect::<Vec<_>>().join("\n");
+    let start = Instant::now();
+    let id: u32 = serde_json::from_value(ask(&mut c, Request::Spawn { name: "main".into(), cwd: None, run: Some(run) })).unwrap();
+    ask(&mut c, Request::List);
+    assert!(start.elapsed() < Duration::from_secs(2), "the daemon answers at once");
+    let (mut r, _w) = attach(&dir, id);
+    read_until(&mut r, "line-199-");
+
+    // A shell that ignores the hangup is ended anyway.
+    let id: u32 = serde_json::from_value(ask(&mut c, Request::Spawn { name: "main".into(), cwd: None, run: Some("trap '' HUP; echo pid=$$=".into()) })).unwrap();
+    let (mut r, _w) = attach(&dir, id);
+    let pid: i32 = loop {
+        let seen = read_until(&mut r, "=");
+        if let Some(p) = seen.split("pid=").filter_map(|s| s.split('=').next()?.parse().ok()).next() {
+            break p;
+        }
+    };
+    ask(&mut c, Request::KillPane { pane: id });
+    std::thread::sleep(Duration::from_millis(4000));
+    assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "still running");
+    ask(&mut c, Request::Stop);
+}

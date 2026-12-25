@@ -1,6 +1,9 @@
 //! Files for the UI: folder listings, the installed apps that can open a folder, and
 //! reading and saving files for the viewer.
 
+use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
@@ -211,15 +214,45 @@ pub fn write_text_file(path: &str, text: &str) -> Result<(), String> {
     let target = resolved.as_path();
     let dir = target.parent().ok_or("invalid path")?;
     let name = target.file_name().ok_or("invalid path")?.to_string_lossy();
-    let tmp = dir.join(format!(".{name}.neodex-tmp"));
-    std::fs::write(&tmp, text.as_bytes()).map_err(|e| e.to_string())?;
-    if let Ok(meta) = std::fs::metadata(target) {
-        let _ = std::fs::set_permissions(&tmp, meta.permissions());
+    let old = std::fs::metadata(target).ok();
+    if let Some(m) = &old {
+        if m.permissions().readonly() {
+            return Err("it's read-only".into());
+        }
+        // Another name for the same file (a hard link) would keep the old text after a rename.
+        if m.nlink() > 1 {
+            return std::fs::write(target, text).map_err(|e| e.to_string());
+        }
     }
-    std::fs::rename(&tmp, target).map_err(|e| {
+    let tmp = dir.join(format!(".{name}.neodex-tmp"));
+    let _ = std::fs::remove_file(&tmp); // left by a crash
+    let write = || -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true)
+            .mode(if old.is_some() { 0o600 } else { 0o666 })
+            .open(&tmp)?;
+        if let Some(m) = &old {
+            // Permissions, ACLs and extended attributes (Finder tags). Before the text, which
+            // then gives the file its new date.
+            if copy_metadata(target, &tmp).is_err() {
+                std::fs::set_permissions(&tmp, m.permissions())?; // e.g. a network drive
+            }
+        }
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, target)
+    };
+    write().map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         e.to_string()
     })
+}
+
+fn copy_metadata(from: &Path, to: &Path) -> std::io::Result<()> {
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes());
+    let (from, to) = (c(from)?, c(to)?);
+    // SAFETY: two valid C strings, and no state object.
+    let r = unsafe { libc::copyfile(from.as_ptr(), to.as_ptr(), std::ptr::null_mut(), libc::COPYFILE_METADATA) };
+    if r == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
 #[cfg(test)]
@@ -239,6 +272,28 @@ mod text_tests {
         write_text_file(link.to_str().unwrap(), "new").unwrap();
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(read_text_file(real.to_str().unwrap()).unwrap().text.as_deref(), Some("new"));
+
+        // Permissions and extended attributes stay, and the date is new.
+        use std::os::unix::fs::PermissionsExt;
+        let p = real.to_str().unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(std::process::Command::new("xattr").args(["-w", "neodex.test", "tag", p]).status().unwrap().success());
+        let before = std::fs::metadata(&real).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write_text_file(p, "newer").unwrap();
+        let m = std::fs::metadata(&real).unwrap();
+        assert_eq!(m.permissions().mode() & 0o777, 0o640);
+        assert!(m.modified().unwrap() > before);
+        let tag = std::process::Command::new("xattr").args(["-p", "neodex.test", p]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&tag.stdout).trim(), "tag");
+        // A hard link's other name sees the new text; a read-only file is refused.
+        let hard = dir.join("hard.txt");
+        std::fs::hard_link(&real, &hard).unwrap();
+        write_text_file(p, "both").unwrap();
+        assert_eq!(std::fs::read_to_string(&hard).unwrap(), "both");
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o444)).unwrap();
+        assert!(write_text_file(p, "no").unwrap_err().contains("read-only"));
+        assert!(!dir.join(".real.txt.neodex-tmp").exists());
 
         std::fs::write(dir.join("bin"), [0u8, 1, 2]).unwrap();
         assert!(read_text_file(dir.join("bin").to_str().unwrap()).unwrap().text.is_none());

@@ -67,6 +67,7 @@ fn run(args: &[String]) -> Result<u8, String> {
             let list: Vec<Summary> = serde_json::from_value(ask(Request::List)?).map_err(|e| e.to_string())?;
             if args.iter().any(|a| a == "--json") {
                 println!("{}", serde_json::to_string_pretty(&list).unwrap());
+                return Ok(0);
             } else if list.is_empty() {
                 println!("No workspaces. Start one with: neodexd new NAME");
             }

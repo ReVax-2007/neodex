@@ -115,8 +115,10 @@ fn parse_battery(text: &str) -> Option<Battery> {
         "battery" => minutes("AvgTimeToEmpty").or_else(|| minutes("TimeRemaining")),
         _ => None,
     };
-    let capacity = num("AppleRawMaxCapacity").or_else(|| num("NominalChargeCapacity"));
-    let design = num("DesignCapacity");
+    // macOS 27 moved these into the "BatteryData" dictionary, printed on one line.
+    let cap = |k: &str| num(k).or_else(|| inline_num(text, k));
+    let capacity = cap("AppleRawMaxCapacity").or_else(|| cap("NominalChargeCapacity"));
+    let design = cap("DesignCapacity");
     let health = match (capacity, design) {
         (Some(c), Some(d)) if d > 0 => Some((c as f32 / d as f32 * 100.0).min(100.0)),
         _ => None,

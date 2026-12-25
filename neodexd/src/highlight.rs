@@ -92,16 +92,22 @@ impl Rules {
         if user.builtin.unwrap_or(true) {
             rules.extend(BUILTIN.iter().map(|(p, c)| (p.to_string(), sgr(c).unwrap())));
         }
-        (Rules::new(&rules), problems)
+        // Patterns that are fine alone can still clash once joined (two groups with one name).
+        let made = Rules::new(&rules).unwrap_or_else(|e| {
+            problems.push(format!("your patterns don't work together, so none of them are used: {e}"));
+            let builtin: Vec<_> = BUILTIN.iter().map(|(p, c)| (p.to_string(), sgr(c).unwrap())).collect();
+            Rules::new(&builtin).expect("the built-in rules work")
+        });
+        (made, problems)
     }
 
-    fn new(rules: &[(String, u8)]) -> Rules {
+    fn new(rules: &[(String, u8)]) -> Result<Rules, regex::Error> {
         let joined = if rules.is_empty() {
             "[^\\s\\S]".to_string() // matches nothing
         } else {
             rules.iter().enumerate().map(|(i, (p, _))| format!("(?P<r{i}>{p})")).collect::<Vec<_>>().join("|")
         };
-        Rules { re: Regex::new(&joined).expect("each rule was checked"), colors: rules.iter().map(|r| r.1).collect() }
+        Ok(Rules { re: Regex::new(&joined)?, colors: rules.iter().map(|r| r.1).collect() })
     }
 
     /// `text` with its matches wrapped in colour.
@@ -341,5 +347,13 @@ mod tests {
         let mut out = Vec::new();
         rules.paint(b"on prod-db error", &mut out);
         assert_eq!(s(out), "on \x1b[95mprod-db\x1b[39m error");
+
+        // Each fine alone, not together: reported, and the built-in rules still work.
+        std::fs::write(&f, "[[rule]]\npattern = '(?P<h>a)'\ncolor = 'red'\n[[rule]]\npattern = '(?P<h>b)'\ncolor = 'red'\n").unwrap();
+        let (rules, problems) = Rules::load(&f);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        let mut out = Vec::new();
+        rules.paint(b"error", &mut out);
+        assert_eq!(s(out), "\x1b[31merror\x1b[39m");
     }
 }
