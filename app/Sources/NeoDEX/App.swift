@@ -515,6 +515,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         }
     }
 
+    private func restoreSettings() {
+        guard !files.hasUnsaved else { ui.notice = "Save or close your edited files first: neoDEX reopens after a restore"; return }
+        guard BackupDialogs.restore() else { return }
+        // Reopen once this one has quit.
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", "while kill -0 \"$0\" 2>/dev/null; do sleep 0.2; done; exec open \"$1\"", String(getpid()), Bundle.main.bundlePath]
+        do { try p.run() } catch { ui.notice = "Settings restored: quit and reopen neoDEX to use them"; return }
+        NSApp.terminate(nil)
+    }
+
     /// The panes that all get what's typed in any of them: one tab's. Empty: off.
     private var typingInto: Set<UInt32> = []
 
@@ -789,6 +800,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
                 self.setHighlighting(!self.highlighting)
             },
             PaletteItem(label: "Edit output highlighting rules", hint: "highlight.toml") { [weak self] in self?.editConfig("highlight.toml", starter: highlightStarter) },
+            PaletteItem(label: "Back up settings (encrypted)…") { BackupDialogs.save() },
+            PaletteItem(label: "Restore settings from a backup…") { [weak self] in self?.restoreSettings() },
             PaletteItem(label: "Edit command forms", hint: "forms.toml") { [weak self] in self?.editConfig("forms.toml", starter: formsStarter) },
         ])
         list += group("SSH hosts", SSHHosts.everything().flatMap { h in [

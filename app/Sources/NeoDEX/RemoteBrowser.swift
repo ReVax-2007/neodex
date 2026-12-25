@@ -145,11 +145,15 @@ final class RemoteBrowser: ObservableObject {
 
     // MARK: Changes
 
-    private func change(_ command: String, _ args: [String]) {
+    /// `what` failed, and the usual reason when the server gives none (it says "Failure").
+    private func change(_ command: String, _ args: [String], what: String, usually: String) {
         guard let host else { return }
         background { SFTP.run(host, [(command, args)]) } then: { [self] r in
             guard self.host == host else { return }
-            if case .failed(let e) = r { error = e } else { reload() }
+            guard case .failed(let e) = r else { return reload() }
+            // sftp's line is `remote rename "/a" to "/b": Failure`; the reason is at the end.
+            let reason = e.hasPrefix("remote ") ? e.components(separatedBy: "\": ").last! : e
+            error = "\(what): \(reason == "Failure" ? usually : reason)"
         }
     }
 
@@ -158,11 +162,11 @@ final class RemoteBrowser: ObservableObject {
         then(name)
     }
 
-    func newFolder(_ name: String) { named(name) { change("mkdir", [full($0)]) } }
+    func newFolder(_ name: String) { named(name) { change("mkdir", [full($0)], what: "Couldn't create \($0)", usually: "something with that name is there already.") } }
     /// -l: refuses when the new name is taken; the usual rename replaces that file.
-    func rename(_ e: RemoteEntry, to name: String) { named(name) { change("rename -l", [full(e.name), full($0)]) } }
+    func rename(_ e: RemoteEntry, to name: String) { named(name) { change("rename -l", [full(e.name), full($0)], what: "Couldn't rename \(e.name)", usually: "something called \($0) is there already.") } }
     /// A folder has to be empty.
-    func delete(_ e: RemoteEntry) { change(e.kind == .folder ? "rmdir" : "rm", [full(e.name)]) }
+    func delete(_ e: RemoteEntry) { change(e.kind == .folder ? "rmdir" : "rm", [full(e.name)], what: "Couldn't delete \(e.name)", usually: e.kind == .folder ? "it isn't empty." : "the host refused.") }
 
     // MARK: Transfers
 
