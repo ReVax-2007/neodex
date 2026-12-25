@@ -252,6 +252,10 @@ fn attach(mut r: BufReader<UnixStream>, mut w: UnixStream, shared: &Shared, pane
         let sent = reply(&mut w, Ok(Value::Null))
             .and_then(|_| if replay.is_empty() { Ok(()) } else { proto::write_frame(&mut w, proto::OUTPUT, &replay) })
             .and_then(|_| proto::write_frame(&mut w, proto::PROGRAM, program.as_bytes()));
+        if sent.is_err() {
+            // Before anyone else's turn: more output mustn't follow half a frame.
+            let _ = client.stream.shutdown(std::net::Shutdown::Both);
+        }
         drop(turn);
         if let Err(e) = sent {
             forget(shared, pane, &[client.id]);

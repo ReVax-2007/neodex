@@ -703,13 +703,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         let c = tabs[i]
         guard c.zoomed != nil || ws.tabs[i].paneIds.count > 1 else { return }
         c.show(ws.tabs[i], zoom: .some(c.zoomed == nil ? pane : nil), accent: accent, background: paneBackground) { panes[$0] ?? pane }
-        if i == ui.activeTab { main.window.makeFirstResponder(pane) }
+        if let s = search.pane, let z = c.zoomed, s !== z { search.close(focusing: false) } // it's out of sight
+        // Not a file's or TASKS' keys, and not to a floating pane that's hidden again.
+        if i == ui.activeTab, !covered { main.window.makeFirstResponder(pane.isHidden ? c.front : pane) }
         updateTitles()
         updateTypingInto()
     }
 
     func focusNeighbour(of pane: PaneView, next: Bool) {
-        guard let c = tabs.first(where: { pane.isDescendant(of: $0.view) }) else { return }
+        guard !covered, let c = tabs.first(where: { pane.isDescendant(of: $0.view) }) else { return }
         let all = c.panes
         guard let i = all.firstIndex(where: { $0 === pane }), all.count > 1 else { return }
         if c.zoomed != nil { toggleZoom(pane) }

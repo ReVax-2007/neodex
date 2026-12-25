@@ -182,26 +182,40 @@ final class RemoteBrowser: ObservableObject {
 
     // MARK: Transfers
 
+    /// Into a hidden folder of its own first, then beside your other downloads under a name
+    /// that's free at that moment: nothing already there is replaced, or removed on a failure.
     func download(_ e: RemoteEntry, in at: Place) {
-        // Never over a file that's there.
-        let base = (e.name as NSString).deletingPathExtension, ext = (e.name as NSString).pathExtension
-        var to = downloads.appendingPathComponent(e.name), n = 2
-        while (try? to.checkResourceIsReachable()) == true || transfers.contains(where: { $0.state == .running && $0.local == to }) {
-            to = downloads.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
-            n += 1
-        }
+        let fm = FileManager.default, folder = downloads
+        let staging = folder.appendingPathComponent(".neodex-\(UUID().uuidString)", isDirectory: true)
+        let here = staging.appendingPathComponent(e.name)
         let from = RemoteFiles.Copy(host: at.host, path: at.full(e.name))
-        start(Transfer(name: e.name, upload: false, local: to)) { RemoteFiles.get(from, to: to.path, started: $0) } done: { [self] t in
-            guard case .failed(let why) = t.state else { return }
-            // scp copies what it can of a folder and then says it failed: keep what came. Half
-            // a file is no use, nor is what you cancelled.
-            var folder: ObjCBool = false
-            let came = FileManager.default.fileExists(atPath: to.path, isDirectory: &folder)
-            if came, folder.boolValue, why != Self.cancelled {
+        start(Transfer(name: e.name, upload: false)) { started in
+            do { try fm.createDirectory(at: staging, withIntermediateDirectories: false) } catch { return error.localizedDescription }
+            return RemoteFiles.get(from, to: here.path, started: started)
+        } done: { [self] t in
+            defer { try? fm.removeItem(at: staging) }
+            var isFolder: ObjCBool = false
+            guard fm.fileExists(atPath: here.path, isDirectory: &isFolder) else { return }
+            if case .failed(let why) = t.state {
+                // scp copies what it can of a folder and then says it failed: keep what came.
+                // Half a file is no use, nor is what you cancelled.
+                guard isFolder.boolValue, why != Self.cancelled else { return }
                 update(t.id) { $0.state = .failed("Not everything could be copied: \(why)") }
-            } else {
-                if came { try? FileManager.default.removeItem(at: to) }
-                update(t.id) { $0.local = nil }
+            }
+            let base = (e.name as NSString).deletingPathExtension, ext = (e.name as NSString).pathExtension
+            var to = folder.appendingPathComponent(e.name), n = 2
+            while true {
+                do {
+                    try fm.moveItem(at: here, to: to) // refuses a name that's taken
+                    update(t.id) { $0.local = to }
+                    return
+                } catch CocoaError.fileWriteFileExists {
+                    to = folder.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
+                    n += 1
+                } catch {
+                    update(t.id) { $0.state = .failed(error.localizedDescription) }
+                    return
+                }
             }
         }
     }
