@@ -36,6 +36,8 @@ extension PaneView {
         let wasComposing = hasMarkedText()
         let sourceBefore = wasComposing ? nil : Self.inputSource
         committed = []
+        // It's being typed now: doCommand mustn't send it round again, or ⌃ keys arrive twice.
+        lastKeyEquivalent = nil
         interpretKeyEvents([typed])
         let texts = committed ?? []
         committed = nil
