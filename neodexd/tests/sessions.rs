@@ -230,6 +230,22 @@ fn long_start_commands_dont_stall_the_daemon_and_closed_shells_end() {
     let (mut r, _w) = attach(&dir, id);
     read_until(&mut r, "line-199-");
 
+    // Output comes with the name of the program that made it.
+    let id: u32 = serde_json::from_value(ask(&mut c, Request::Spawn { name: "main".into(), cwd: None, run: None })).unwrap();
+    let (mut r, mut w) = attach(&dir, id);
+    r.get_ref().set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+    proto::write_frame(&mut w, proto::INPUT, b"sleep 0.2; perl -e '$| = 1; print 6*7, qq(-answer); sleep 1'\r").unwrap();
+    let mut program = String::new();
+    loop {
+        let (kind, data) = proto::read_frame(&mut r).unwrap();
+        if kind == proto::PROGRAM {
+            program = String::from_utf8(data).unwrap();
+        } else if String::from_utf8_lossy(&data).contains("42-answer") {
+            break;
+        }
+    }
+    assert!(program.starts_with("perl"), "{program}");
+
     // A shell that ignores the hangup is ended anyway.
     let id: u32 = serde_json::from_value(ask(&mut c, Request::Spawn { name: "main".into(), cwd: None, run: Some("trap '' HUP; echo pid=$$=".into()) })).unwrap();
     let (mut r, _w) = attach(&dir, id);

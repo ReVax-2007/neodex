@@ -867,6 +867,7 @@ private let highlightStarter = """
 # [[rule]]
 # pattern = '\\bprod-[a-z0-9-]+'   # a regular expression (single quotes: no escaping)
 # color = "magenta"                # black red green yellow blue magenta cyan white, or bright-red etc.
+# command = "kubectl"              # only in this program's output, or ["kubectl", "k9s"]; leave out for all
 """
 
 private let formsStarter = """

@@ -14,8 +14,10 @@
 //! [[rule]]
 //! pattern = '\bprod-[a-z0-9-]+'   # a regular expression
 //! color = "magenta"         # black red green yellow blue magenta cyan white, bright-…
+//! command = "kubectl"       # only in this program's output; or a list. Leave out for all.
 //! ```
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -38,6 +40,17 @@ const BUILTIN: &[(&str, &str)] = &[
     (r"(?m)^\s*new file:", "green"),
 ];
 
+/// Built-in rules for one program's output.
+const BUILTIN_FOR: &[(&str, &str, &str)] = &[
+    ("kubectl", r"\b(CrashLoopBackOff|ImagePullBackOff|ErrImagePull|OOMKilled|Evicted|Error|NotReady)\b", "red"),
+    ("kubectl", r"\b(Pending|ContainerCreating|Terminating|Unknown)\b", "yellow"),
+    ("kubectl", r"\b(Running|Completed|Ready|Bound|Active)\b", "green"),
+    ("docker", r"\b(Exited|Dead|unhealthy)\b", "red"),
+    ("docker", r"\b(Restarting|Paused|Created)\b", "yellow"),
+    ("df", r"\b(9\d|100)%", "red"),
+    ("df", r"\b[78]\d%", "yellow"),
+];
+
 #[derive(Deserialize, Default)]
 struct UserFile {
     #[serde(default)]
@@ -50,6 +63,17 @@ struct UserFile {
 struct UserRule {
     pattern: String,
     color: String,
+    #[serde(default)]
+    command: Commands,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(untagged)]
+enum Commands {
+    #[default]
+    All,
+    One(String),
+    Some(Vec<String>),
 }
 
 fn sgr(color: &str) -> Option<u8> {
@@ -63,16 +87,14 @@ fn sgr(color: &str) -> Option<u8> {
     Some(if bright { 90 + base } else { 30 + base })
 }
 
-/// Rules: one regex of alternated groups, and each group's colour.
-pub struct Rules {
-    re: Regex,
-    colors: Vec<u8>,
-}
+/// Every rule, with the programs it's for (none: all of them).
+pub struct RuleBook(Vec<(String, u8, Vec<String>)>);
 
-impl Rules {
-    /// The user's rules (if `path` holds any) then the built-in ones. Problems with the
-    /// user's file are returned alongside the rules that did load.
-    pub fn load(path: &Path) -> (Rules, Vec<String>) {
+impl RuleBook {
+    /// The user's rules (if `path` holds any) then the built-in ones, a program's own before
+    /// the general ones. Problems with the user's file are returned alongside the rules that
+    /// did load.
+    pub fn load(path: &Path) -> (RuleBook, Vec<String>) {
         let mut problems = Vec::new();
         let user: UserFile = match std::fs::read_to_string(path) {
             Ok(text) => toml::from_str(&text).unwrap_or_else(|e| {
@@ -81,27 +103,58 @@ impl Rules {
             }),
             Err(_) => UserFile::default(),
         };
-        let mut rules: Vec<(String, u8)> = Vec::new();
-        for r in &user.rule {
+        let mut rules = Vec::new();
+        for r in user.rule {
             match (Regex::new(&r.pattern), sgr(&r.color)) {
-                (Ok(_), Some(c)) => rules.push((r.pattern.clone(), c)),
+                (Ok(_), Some(c)) => rules.push((r.pattern, c, match r.command {
+                    Commands::All => vec![],
+                    Commands::One(c) => vec![c],
+                    Commands::Some(l) => l,
+                })),
                 (Err(e), _) => problems.push(format!("pattern {:?}: {e}", r.pattern)),
                 (_, None) => problems.push(format!("color {:?} isn't one of black red green yellow blue magenta cyan white (or bright-…)", r.color)),
             }
         }
-        if user.builtin.unwrap_or(true) {
-            rules.extend(BUILTIN.iter().map(|(p, c)| (p.to_string(), sgr(c).unwrap())));
-        }
+        let builtin = Self::builtin();
         // Patterns that are fine alone can still clash once joined (two groups with one name).
-        let made = Rules::new(&rules).unwrap_or_else(|e| {
+        if let Err(e) = Rules::new(&rules.iter().map(|r| (r.0.as_str(), r.1)).collect::<Vec<_>>()) {
             problems.push(format!("your patterns don't work together, so none of them are used: {e}"));
-            let builtin: Vec<_> = BUILTIN.iter().map(|(p, c)| (p.to_string(), sgr(c).unwrap())).collect();
-            Rules::new(&builtin).expect("the built-in rules work")
-        });
-        (made, problems)
+            return (builtin, problems);
+        }
+        if user.builtin.unwrap_or(true) {
+            rules.extend(builtin.0);
+        }
+        (RuleBook(rules), problems)
     }
 
-    fn new(rules: &[(String, u8)]) -> Result<Rules, regex::Error> {
+    fn builtin() -> RuleBook {
+        let own = BUILTIN_FOR.iter().map(|(cmd, p, c)| (p.to_string(), sgr(c).unwrap(), vec![cmd.to_string()]));
+        let all = BUILTIN.iter().map(|(p, c)| (p.to_string(), sgr(c).unwrap(), vec![]));
+        RuleBook(own.chain(all).collect())
+    }
+
+    /// Whether some rule is for `program` alone.
+    fn mentions(&self, program: &str) -> bool {
+        self.0.iter().any(|(_, _, cmds)| cmds.iter().any(|c| c == program))
+    }
+
+    fn rules_for(&self, program: &str) -> Rules {
+        let used: Vec<_> = self.0.iter()
+            .filter(|(_, _, cmds)| cmds.is_empty() || cmds.iter().any(|c| c == program))
+            .map(|(p, c, _)| (p.as_str(), *c))
+            .collect();
+        Rules::new(&used).unwrap_or_else(|_| Rules::new(&[]).expect("no rules at all"))
+    }
+}
+
+/// The rules in use: one regex of alternated groups, and each group's colour.
+struct Rules {
+    re: Regex,
+    colors: Vec<u8>,
+}
+
+impl Rules {
+    fn new(rules: &[(&str, u8)]) -> Result<Rules, regex::Error> {
         let joined = if rules.is_empty() {
             "[^\\s\\S]".to_string() // matches nothing
         } else {
@@ -146,7 +199,11 @@ enum Esc {
 
 /// Streams a pane's output, colouring plain text.
 pub struct Highlighter {
-    rules: Rules,
+    book: RuleBook,
+    /// Compiled for each program with rules of its own; "" is for the rest.
+    compiled: HashMap<String, Rules>,
+    /// Which of those is in use.
+    program: String,
     esc: Esc,
     seq: Vec<u8>,
     alt_screen: bool,
@@ -158,8 +215,17 @@ pub struct Highlighter {
 }
 
 impl Highlighter {
-    pub fn new(rules: Rules, flag: PathBuf) -> Self {
-        Highlighter { rules, esc: Esc::None, seq: Vec::new(), alt_screen: false, coloured: false, flag, on: false, checked: None }
+    pub fn new(book: RuleBook, flag: PathBuf) -> Self {
+        let compiled = HashMap::from([(String::new(), book.rules_for(""))]);
+        Highlighter { book, compiled, program: String::new(), esc: Esc::None, seq: Vec::new(), alt_screen: false, coloured: false, flag, on: false, checked: None }
+    }
+
+    /// The output that follows is this program's ("": the shell's).
+    pub fn set_program(&mut self, name: &str) {
+        self.program = if self.book.mentions(name) { name.to_string() } else { String::new() };
+        if !self.compiled.contains_key(&self.program) {
+            self.compiled.insert(self.program.clone(), self.book.rules_for(&self.program));
+        }
     }
 
     /// Whether highlighting is on: the flag file, looked at twice a second at most.
@@ -178,7 +244,7 @@ impl Highlighter {
         let mut text_start = None::<usize>;
         let flush = |hl: &Highlighter, text: &[u8], out: &mut Vec<u8>| {
             if on && !hl.alt_screen && !hl.coloured {
-                hl.rules.paint(text, out);
+                hl.compiled[&hl.program].paint(text, out);
             } else {
                 out.extend_from_slice(text);
             }
@@ -288,7 +354,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let flag = dir.path().join("highlight");
         std::fs::write(&flag, "").unwrap();
-        let (rules, _) = Rules::load(Path::new("/nonexistent"));
+        let (rules, _) = RuleBook::load(Path::new("/nonexistent"));
         let mut h = Highlighter::new(rules, flag);
         h.on = true;
         h.checked = Some(Instant::now() + Duration::from_secs(3600));
@@ -324,6 +390,23 @@ mod tests {
     }
 
     #[test]
+    fn rules_for_one_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("highlight.toml");
+        std::fs::write(&f, "[[rule]]\npattern = 'web-\\d+'\ncolor = 'magenta'\ncommand = ['kubectl', 'k9s']\n").unwrap();
+        let (book, problems) = RuleBook::load(&f);
+        assert!(problems.is_empty(), "{problems:?}");
+        let mut h = hl();
+        h.compiled = HashMap::from([(String::new(), book.rules_for(""))]);
+        h.book = book;
+        assert_eq!(s(h.process(b"web-1 Running")), "web-1 Running");
+        h.set_program("kubectl");
+        assert_eq!(s(h.process(b"web-1 Running")), "\x1b[35mweb-1\x1b[39m \x1b[32mRunning\x1b[39m");
+        h.set_program("");
+        assert_eq!(s(h.process(b"web-1 Running")), "web-1 Running");
+    }
+
+    #[test]
     fn nothing_on_the_alternate_screen() {
         let mut h = hl();
         assert_eq!(s(h.process(b"\x1b[?1049herror")), "\x1b[?1049herror");
@@ -332,7 +415,7 @@ mod tests {
 
     #[test]
     fn off_without_the_flag() {
-        let (rules, _) = Rules::load(Path::new("/nonexistent"));
+        let (rules, _) = RuleBook::load(Path::new("/nonexistent"));
         let mut h = Highlighter::new(rules, PathBuf::from("/nonexistent/flag"));
         assert_eq!(s(h.process(b"error 1.2.3.4")), "error 1.2.3.4");
     }
@@ -342,18 +425,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("highlight.toml");
         std::fs::write(&f, "builtin = false\n[[rule]]\npattern = 'prod-\\w+'\ncolor = 'bright-magenta'\n[[rule]]\npattern = '('\ncolor = 'red'\n[[rule]]\npattern = 'x'\ncolor = 'pink'\n").unwrap();
-        let (rules, problems) = Rules::load(&f);
+        let (rules, problems) = RuleBook::load(&f);
         assert_eq!(problems.len(), 2, "{problems:?}");
         let mut out = Vec::new();
-        rules.paint(b"on prod-db error", &mut out);
+        rules.rules_for("").paint(b"on prod-db error", &mut out);
         assert_eq!(s(out), "on \x1b[95mprod-db\x1b[39m error");
 
         // Each fine alone, not together: reported, and the built-in rules still work.
         std::fs::write(&f, "[[rule]]\npattern = '(?P<h>a)'\ncolor = 'red'\n[[rule]]\npattern = '(?P<h>b)'\ncolor = 'red'\n").unwrap();
-        let (rules, problems) = Rules::load(&f);
+        let (rules, problems) = RuleBook::load(&f);
         assert_eq!(problems.len(), 1, "{problems:?}");
         let mut out = Vec::new();
-        rules.paint(b"error", &mut out);
+        rules.rules_for("").paint(b"error", &mut out);
         assert_eq!(s(out), "\x1b[31merror\x1b[39m");
     }
 }

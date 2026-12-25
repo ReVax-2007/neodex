@@ -131,7 +131,7 @@ fn run(args: &[String]) -> Result<u8, String> {
                 Some(_) => return Err("highlight on, off, or nothing to see which".into()),
             }
             println!("Output highlighting is {}", if flag.exists() { "on" } else { "off" });
-            let (_, problems) = neodexd::highlight::Rules::load(&paths::home().join(".config/neodex/highlight.toml"));
+            let (_, problems) = neodexd::highlight::RuleBook::load(&paths::home().join(".config/neodex/highlight.toml"));
             for p in problems {
                 eprintln!("highlight.toml: {p}");
             }

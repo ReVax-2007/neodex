@@ -85,6 +85,9 @@ pub const RESIZE: u8 = 1;
 pub const OUTPUT: u8 = 2;
 /// Daemon → client: the shell ended, `code: i32` big-endian. Last frame.
 pub const EXIT: u8 = 3;
+/// Daemon → client: the program whose output follows (its name; empty at the shell's
+/// prompt). Clients skip kinds they don't know, so older ones aren't bothered.
+pub const PROGRAM: u8 = 4;
 
 /// The largest frame accepted (a sanity limit on what a peer can make us allocate).
 pub const MAX_FRAME: usize = 4 << 20;

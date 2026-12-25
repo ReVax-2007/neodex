@@ -425,7 +425,10 @@ builtin = true                    # false: only your rules
 [[rule]]
 pattern = '\bprod-[a-z0-9-]+'    # a regular expression
 color = "magenta"                 # black red green yellow blue magenta cyan white, or bright-…
+command = "kubectl"               # only in this program's output (or a list of names); leave out for all
 ```
+
+A few built-in rules are for one program too: pod states in `kubectl`, container states in `docker`, and nearly full disks in `df`. The name is the program's own, so a script run by Node or Python counts as `node` or `python3`.
 
 `neodexd highlight` reports any rule that doesn't load. Rules match English output, so a program that prints in another language gets fewer colours.
 

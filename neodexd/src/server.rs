@@ -52,6 +52,8 @@ struct Pane {
     clients: Vec<(u64, UnixStream)>,
     size: (u16, u16),
     started: Instant,
+    /// The program in front when output was last read, as told to the clients.
+    program: String,
     /// Something was typed into it.
     typed: bool,
     /// The shell has exited and been reaped, so its pid means nothing any more.
@@ -221,6 +223,7 @@ fn attach(mut r: BufReader<UnixStream>, mut w: UnixStream, shared: &Shared, pane
         if !replay.is_empty() {
             proto::write_frame(&mut w, proto::OUTPUT, &replay)?;
         }
+        proto::write_frame(&mut w, proto::PROGRAM, p.program.as_bytes())?;
         p.clients.push((cid, w.try_clone()?));
         // A full-screen program redraws on a size change: nudge it even if the size is the same.
         let (cols, rows) = (cols.max(2), rows.max(2));
@@ -308,6 +311,7 @@ fn spawn_pane(shared: &Shared, st: &mut State, ws: &str, cwd: Option<&str>, run:
         clients: Vec::new(),
         size: (80, 24),
         started: Instant::now(),
+        program: String::new(),
         typed: false,
         reaped: reaped.clone(),
     });
@@ -328,8 +332,15 @@ fn spawn_pane(shared: &Shared, st: &mut State, ws: &str, cwd: Option<&str>, run:
                         // until its last output has been read.
                         let Some(p) = st.panes.get_mut(&id) else { continue };
                         p.ring.push(&buf[..n]);
+                        // One that's exiting has no name left: still its output.
+                        let in_front = p.master.process_group_leader().is_some_and(|g| Some(g as u32) != p.pid);
+                        let program = p.foreground().unwrap_or_else(|| if in_front { p.program.clone() } else { String::new() });
+                        let news = program != p.program;
+                        p.program = program;
+                        let program = p.program.as_bytes();
                         p.clients.retain_mut(|(_, s)| {
-                            let ok = proto::write_frame(s, proto::OUTPUT, &buf[..n]).is_ok();
+                            let ok = (!news || proto::write_frame(s, proto::PROGRAM, program).is_ok())
+                                && proto::write_frame(s, proto::OUTPUT, &buf[..n]).is_ok();
                             if !ok {
                                 // Ends its connection too (not just our copy), so the terminal
                                 // sees it and attaches again rather than waiting forever.
@@ -364,6 +375,13 @@ fn spawn_pane(shared: &Shared, st: &mut State, ws: &str, cwd: Option<&str>, run:
         }
     }
     Ok(id)
+}
+
+impl Pane {
+    /// The program in front, unless that's the shell.
+    fn foreground(&self) -> Option<String> {
+        self.master.process_group_leader().filter(|&g| Some(g as u32) != self.pid).and_then(procinfo::name)
+    }
 }
 
 /// A shell exited on its own: tell its terminals, take it out of its workspace. The last
@@ -694,12 +712,7 @@ fn run(shared: &Shared, req: Request) -> Result<Value, String> {
         Request::PaneInfo { pane } => {
             let p = st.panes.get(&pane).ok_or(format!("no pane {pane}"))?;
             let cwd = p.pid.and_then(|pid| procinfo::cwd(pid as i32));
-            let program = p
-                .master
-                .process_group_leader()
-                .filter(|&g| Some(g as u32) != p.pid)
-                .and_then(procinfo::name);
-            Ok(json!(PaneInfo { cwd, program }))
+            Ok(json!(PaneInfo { cwd, program: p.foreground() }))
         }
         Request::Input { .. } => unreachable!("handled above"),
         Request::Stop => unreachable!("handled by the connection"),
