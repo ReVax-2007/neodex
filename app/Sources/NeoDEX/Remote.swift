@@ -218,7 +218,9 @@ enum RemoteFiles {
         started(p)
         var errors = Data()
         let read = DispatchGroup()
-        DispatchQueue.global(qos: .userInitiated).async(group: read) { errors = err.fileHandleForReading.readDataToEndOfFile() }
+        read.enter()
+        // Its own thread: on a shared queue, enough of these at once would wait for each other forever.
+        Thread.detachNewThread { errors = err.fileHandleForReading.readDataToEndOfFile(); read.leave() }
         let output = out.fileHandleForReading.readDataToEndOfFile()
         read.wait()
         p.waitUntilExit()

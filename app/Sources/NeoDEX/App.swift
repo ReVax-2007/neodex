@@ -502,15 +502,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         openRemote(copy)
     }
 
+    /// Files on their way here to be opened.
+    private var fetching: Set<String> = []
+
     /// Copy a file here from its host and open it in a tab.
     private func openRemote(_ copy: RemoteFiles.Copy) {
         var copy = copy
         // scp reads ~ itself only unquoted; ~/x is relative to the remote home anyway.
         if copy.path.hasPrefix("~/") { copy = RemoteFiles.Copy(host: copy.host, path: String(copy.path.dropFirst(2))) }
         if let open = files.docs.first(where: { $0.remote?.spec == copy.spec }) { files.open(open.path); return }
+        guard fetching.insert(copy.spec).inserted else { return } // a double-click
         ui.notice = "Copying \(copy.spec)…"
         RemoteFiles.fetch(copy) { [weak self] result in
             guard let self else { return }
+            self.fetching.remove(copy.spec)
             if self.ui.notice.hasPrefix("Copying") { self.ui.notice = "" }
             switch result {
             case .ok(let local): self.files.open(local, remote: copy)
@@ -646,7 +651,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             c.view.needsLayout = true
         }
         DispatchQueue.main.async { [weak self] in self?.updateTypingInto() } // once they're hidden or shown
-        if !showFloating, let f = focusedPane, tabs.contains(where: { $0.view.floating.contains { $0.0 === f } }),
+        if !showFloating, let f = focusedPane, tabs.contains(where: { $0.view.floating.contains { $0.pane === f } }),
            let first = tabs[ui.activeTab].front {
             main.window.makeFirstResponder(first)
         }
@@ -673,7 +678,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     }
     /// The search bar's next or previous match, or the open file's.
     @objc func findNextAction(_ sender: NSMenuItem) {
-        if search.pane != nil {
+        if search.pane != nil, !covered {
             search.step(next: sender.tag == Int(NSFindPanelAction.next.rawValue))
         } else {
             NSApp.sendAction(#selector(NSTextView.performFindPanelAction(_:)), to: nil, from: sender)

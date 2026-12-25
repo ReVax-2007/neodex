@@ -92,6 +92,21 @@ final class RemoteBrowser: ObservableObject {
     var edit: (RemoteFiles.Copy) -> Void = { _ in }
     var downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
     private var seq = 0
+    /// A few at a time: each is a connection, and servers refuse too many at once.
+    private let queue: OperationQueue = {
+        let q = OperationQueue()
+        q.maxConcurrentOperationCount = 3
+        q.qualityOfService = .userInitiated
+        return q
+    }()
+
+    /// A folder on a host. Actions that ask first take the one shown when they were chosen,
+    /// since another may be showing by the time you answer.
+    struct Place: Equatable {
+        let host: String, path: String
+        func full(_ name: String) -> String { path.hasSuffix("/") ? path + name : path + "/" + name }
+    }
+    var place: Place? { host.flatMap { path.isEmpty ? nil : Place(host: $0, path: path) } }
 
     func open(_ host: String) {
         self.host = host
@@ -106,8 +121,6 @@ final class RemoteBrowser: ObservableObject {
         error = ""
         entries = []
     }
-
-    func full(_ name: String) -> String { path.hasSuffix("/") ? path + name : path + "/" + name }
 
     /// Show a folder. `orOpen`: a link, which may turn out to be a file.
     func load(_ to: String?, orOpen file: Bool = false) {
@@ -129,8 +142,8 @@ final class RemoteBrowser: ObservableObject {
     func reload() { load(path.isEmpty ? nil : path) }
 
     func activate(_ e: RemoteEntry) {
-        guard let host else { return }
-        let p = full(e.name)
+        guard let place else { return }
+        let host = place.host, p = place.full(e.name)
         switch e.kind {
         case .folder: load(p)
         case .link: load(p, orOpen: true)
@@ -146,10 +159,9 @@ final class RemoteBrowser: ObservableObject {
     // MARK: Changes
 
     /// `what` failed, and the usual reason when the server gives none (it says "Failure").
-    private func change(_ command: String, _ args: [String], what: String, usually: String) {
-        guard let host else { return }
-        background { SFTP.run(host, [(command, args)]) } then: { [self] r in
-            guard self.host == host else { return }
+    private func change(_ at: Place, _ command: String, _ args: [String], what: String, usually: String) {
+        background { SFTP.run(at.host, [(command, args)]) } then: { [self] r in
+            guard host == at.host else { return }
             guard case .failed(let e) = r else { return reload() }
             // sftp's line is `remote rename "/a" to "/b": Failure`; the reason is at the end.
             let reason = e.hasPrefix("remote ") ? e.components(separatedBy: "\": ").last! : e
@@ -162,16 +174,15 @@ final class RemoteBrowser: ObservableObject {
         then(name)
     }
 
-    func newFolder(_ name: String) { named(name) { change("mkdir", [full($0)], what: "Couldn't create \($0)", usually: "something with that name is there already.") } }
+    func newFolder(_ name: String, in at: Place) { named(name) { change(at, "mkdir", [at.full($0)], what: "Couldn't create \($0)", usually: "something with that name is there already.") } }
     /// -l: refuses when the new name is taken; the usual rename replaces that file.
-    func rename(_ e: RemoteEntry, to name: String) { named(name) { change("rename -l", [full(e.name), full($0)], what: "Couldn't rename \(e.name)", usually: "something called \($0) is there already.") } }
+    func rename(_ e: RemoteEntry, to name: String, in at: Place) { named(name) { change(at, "rename -l", [at.full(e.name), at.full($0)], what: "Couldn't rename \(e.name)", usually: "something called \($0) is there already.") } }
     /// A folder has to be empty.
-    func delete(_ e: RemoteEntry) { change(e.kind == .folder ? "rmdir" : "rm", [full(e.name)], what: "Couldn't delete \(e.name)", usually: e.kind == .folder ? "it isn't empty." : "the host refused.") }
+    func delete(_ e: RemoteEntry, in at: Place) { change(at, e.kind == .folder ? "rmdir" : "rm", [at.full(e.name)], what: "Couldn't delete \(e.name)", usually: e.kind == .folder ? "it isn't empty." : "the host refused.") }
 
     // MARK: Transfers
 
-    func download(_ e: RemoteEntry) {
-        guard let host else { return }
+    func download(_ e: RemoteEntry, in at: Place) {
         // Never over a file that's there.
         let base = (e.name as NSString).deletingPathExtension, ext = (e.name as NSString).pathExtension
         var to = downloads.appendingPathComponent(e.name), n = 2
@@ -179,48 +190,70 @@ final class RemoteBrowser: ObservableObject {
             to = downloads.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
             n += 1
         }
-        let from = RemoteFiles.Copy(host: host, path: full(e.name))
-        start(Transfer(name: e.name, upload: false, local: to)) { started in
-            let failed = RemoteFiles.get(from, to: to.path, started: started)
-            if failed != nil { try? FileManager.default.removeItem(at: to) } // the part that came
-            return failed
+        let from = RemoteFiles.Copy(host: at.host, path: at.full(e.name))
+        start(Transfer(name: e.name, upload: false, local: to)) { RemoteFiles.get(from, to: to.path, started: $0) } done: { [self] t in
+            guard case .failed(let why) = t.state else { return }
+            // scp copies what it can of a folder and then says it failed: keep what came. Half
+            // a file is no use, nor is what you cancelled.
+            var folder: ObjCBool = false
+            let came = FileManager.default.fileExists(atPath: to.path, isDirectory: &folder)
+            if came, folder.boolValue, why != Self.cancelled {
+                update(t.id) { $0.state = .failed("Not everything could be copied: \(why)") }
+            } else {
+                if came { try? FileManager.default.removeItem(at: to) }
+                update(t.id) { $0.local = nil }
+            }
         }
     }
 
-    /// Copy files and folders into the folder shown. `replace` is asked with the names that
+    private static let cancelled = "Cancelled"
+
+    /// Copy files and folders into a folder. `replace` is asked with the names that
     /// are there already.
-    func upload(_ files: [URL], replace: @escaping @MainActor ([String]) -> Bool) {
-        guard let host, !path.isEmpty, !files.isEmpty else { return }
-        let dir = path
-        background { SFTP.list(host, dir) } then: { [self] r in
+    func upload(_ files: [URL], to at: Place, replace: @escaping @MainActor ([String]) -> Bool) {
+        guard !files.isEmpty else { return }
+        background { SFTP.list(at.host, at.path) } then: { [self] r in
             let there: [RemoteEntry]
             switch r {
             case .failure(let e): error = e.why; return
             case .success(let l): there = l.entries
             }
-            let taken = Set(there.map(\.name)).intersection(files.map(\.lastPathComponent)).sorted()
+            // Some hosts (a Mac) take readme.txt and README.txt for one file.
+            let names = Set(there.map { $0.name.lowercased() })
+            let taken = files.map(\.lastPathComponent).filter { names.contains($0.lowercased()) }.sorted()
             guard taken.isEmpty || replace(taken) else { return }
-            let to = RemoteFiles.Copy(host: host, path: dir.hasSuffix("/") ? dir : dir + "/")
+            let to = RemoteFiles.Copy(host: at.host, path: at.full(""))
             for f in files {
-                start(Transfer(name: f.lastPathComponent, upload: true)) { RemoteFiles.put(f.path, into: to, started: $0) } done: { [self] in
-                    if self.host == host, path == dir { reload() }
+                start(Transfer(name: f.lastPathComponent, upload: true)) { RemoteFiles.put(f.path, into: to, started: $0) } done: { [self] _ in
+                    if place == at { reload() }
                 }
             }
         }
     }
 
-    private func start(_ t: Transfer, _ work: @escaping (@escaping (Process) -> Void) -> String?, done: @escaping @MainActor () -> Void = {}) {
+    private func start(_ t: Transfer, _ work: @escaping (@escaping (Process) -> Void) -> String?, done: @escaping @MainActor (Transfer) -> Void) {
         transfers.insert(t, at: 0)
         let id = t.id
         let started: (Process) -> Void = { p in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self.update(id) { $0.process = p } } }
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                self.update(id) { t in
+                    t.process = p
+                    if t.state != .running { p.terminate() } // cancelled as it began
+                }
+            } }
         }
-        background { work(started) } then: { [self] failed in
-            update(id) { t in
-                t.process = nil
-                if t.state == .running { t.state = failed.map { .failed($0) } ?? .done }
-            }
-            done()
+        queue.addOperation { [weak self] in
+            // Cancelled while it waited its turn?
+            let wanted = DispatchQueue.main.sync { MainActor.assumeIsolated { self?.transfers.contains { $0.id == id && $0.state == .running } ?? false } }
+            let failed = wanted ? work(started) : nil
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                guard let self else { return }
+                self.update(id) { t in
+                    t.process = nil
+                    if t.state == .running { t.state = failed.map { .failed($0) } ?? .done }
+                }
+                if let t = self.transfers.first(where: { $0.id == id }) { done(t) }
+            } }
         }
     }
 
@@ -229,7 +262,7 @@ final class RemoteBrowser: ObservableObject {
     }
 
     func cancel(_ t: Transfer) {
-        update(t.id) { $0.state = .failed("Cancelled") }
+        update(t.id) { $0.state = .failed(Self.cancelled) }
         t.process?.terminate()
     }
 
@@ -267,7 +300,7 @@ struct RemotePanel: View {
                                 RemoteRow(entry: nil, action: { model.load((model.path as NSString).deletingLastPathComponent) })
                             }
                             ForEach(shown) { e in
-                                RemoteRow(entry: e, action: { model.activate(e) }).contextMenu { menu(e) }
+                                RemoteRow(entry: e, action: { model.activate(e) }).contextMenu { if let at = model.place { menu(e, at) } }
                             }
                         }
                         if model.loading, model.entries.isEmpty { note("Connecting to \(host)…", p.muted) }
@@ -290,14 +323,16 @@ struct RemotePanel: View {
         HStack(spacing: 12) {
             ToolButton(showHidden ? "Hide dotfiles" : "Show dotfiles") { showHidden.toggle() }
             ToolButton("Upload…", icon: "arrow.up.doc", help: "Copy files or folders into this folder") {
+                guard let at = model.place else { return }
                 let o = NSOpenPanel()
                 o.canChooseDirectories = true
                 o.allowsMultipleSelection = true
                 o.prompt = "Upload"
-                if o.runModal() == .OK { model.upload(o.urls, replace: confirmReplace) }
+                if o.runModal() == .OK { model.upload(o.urls, to: at, replace: confirmReplace) }
             }
             ToolButton("New folder", icon: "folder.badge.plus") {
-                if let n = Dialogs.ask("New folder", "In \(model.path) on \(host).", placeholder: "Name", button: "Create"), !n.isEmpty { model.newFolder(n) }
+                guard let at = model.place else { return }
+                if let n = Dialogs.ask("New folder", "In \(at.path) on \(host).", placeholder: "Name", button: "Create"), !n.isEmpty { model.newFolder(n, in: at) }
             }
             ToolButton("", icon: "arrow.clockwise", help: "Reload this folder") { model.reload() }
             ToolButton(model.path.isEmpty ? "…" : model.path, help: "Go to a folder on \(host)") {
@@ -328,7 +363,9 @@ struct RemotePanel: View {
                         case .running: HStack { Text("Copying…"); Spacer(); ToolButton("Cancel") { model.cancel(t) } }
                         case .done:
                             if let l = t.local { ToolButton("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([l]) } } else { Text("Uploaded") }
-                        case .failed(let e): Text(e).foregroundColor(p.warn).lineLimit(3).help(e)
+                        case .failed(let e):
+                            Text(e).foregroundColor(p.warn).lineLimit(3).help(e)
+                            if let l = t.local { ToolButton("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([l]) } }
                         }
                     }
                     .font(Type.ui(Type.label)).foregroundColor(p.muted)
@@ -342,19 +379,19 @@ struct RemotePanel: View {
         }
     }
 
-    @ViewBuilder private func menu(_ e: RemoteEntry) -> some View {
+    @ViewBuilder private func menu(_ e: RemoteEntry, _ at: RemoteBrowser.Place) -> some View {
         Button("Open") { model.activate(e) }
-        Button("Download") { model.download(e) }
+        Button("Download") { model.download(e, in: at) }
         Button("Copy Path") {
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(model.full(e.name), forType: .string)
+            NSPasteboard.general.setString(at.full(e.name), forType: .string)
         }
         Divider()
         Button("Rename…") {
-            if let n = Dialogs.ask("Rename \(e.name)", "On \(host).", initial: e.name, button: "Rename"), !n.isEmpty, n != e.name { model.rename(e, to: n) }
+            if let n = Dialogs.ask("Rename \(e.name)", "\(at.full(e.name)) on \(host).", initial: e.name, button: "Rename"), !n.isEmpty, n != e.name { model.rename(e, to: n, in: at) }
         }
         Button("Delete…") {
-            if ask("Delete \(e.name) from \(host)?", e.kind == .folder ? "Only an empty folder can be deleted here. There's no Trash on the host: this can't be undone." : "There's no Trash on the host: this can't be undone.", "Delete") { model.delete(e) }
+            if ask("Delete \(e.name) from \(host)?", at.full(e.name) + "\n\n" + (e.kind == .folder ? "Only an empty folder can be deleted here. " : "") + "There's no Trash on the host: this can't be undone.", "Delete") { model.delete(e, in: at) }
         }
     }
 
@@ -378,6 +415,7 @@ struct RemotePanel: View {
     }
 
     private func drop(_ items: [NSItemProvider]) -> Bool {
+        guard let at = model.place else { return false }
         let group = DispatchGroup()
         var urls: [URL] = []
         for i in items where i.canLoadObject(ofClass: URL.self) {
@@ -386,7 +424,7 @@ struct RemotePanel: View {
                 DispatchQueue.main.async { if let u, u.isFileURL { urls.append(u) }; group.leave() }
             }
         }
-        group.notify(queue: .main) { model.upload(urls, replace: confirmReplace) }
+        group.notify(queue: .main) { model.upload(urls, to: at, replace: confirmReplace) }
         return true
     }
 }

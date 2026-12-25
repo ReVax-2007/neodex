@@ -58,16 +58,22 @@ enum Backup {
     }
 
     /// Put the settings back. A file here that differs is kept beside the new one, as
-    /// NAME.before-restore; settings the backup doesn't have stay as they are.
+    /// NAME.before-restore (then -2, -3…); settings the backup doesn't have stay as they are.
     static func restore(_ c: Contents, to folder: URL = folder, _ defaults: UserDefaults = .standard) throws {
         let fm = FileManager.default
         if !c.files.isEmpty { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
         for (name, data) in c.files {
             // Through a link (settings kept in a dotfiles folder), not over it.
             let to = folder.appendingPathComponent(name).resolvingSymlinksInPath()
-            if let old = try? Data(contentsOf: to) {
+            if fm.fileExists(atPath: to.path) {
+                let old = try Data(contentsOf: to) // unreadable: stop, rather than replace it with no copy
                 if old == data { continue }
-                try old.write(to: folder.appendingPathComponent(name + ".before-restore"), options: .atomic)
+                var kept = folder.appendingPathComponent(name + ".before-restore"), n = 2
+                while fm.fileExists(atPath: kept.path) {
+                    kept = folder.appendingPathComponent(name + ".before-restore-\(n)")
+                    n += 1
+                }
+                try old.write(to: kept, options: .withoutOverwriting)
             }
             try data.write(to: to, options: .atomic)
         }
