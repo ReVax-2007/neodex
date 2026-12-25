@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     let places = Places()
     let approvals = ApprovalsModel()
     let search = SearchModel()
+    let remote = RemoteBrowser()
     private lazy var files = OpenFiles(ui: ui)
     private var tasksPage: TasksPage!
     private var watchers: Set<AnyCancellable> = []
@@ -45,11 +46,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         stats = StatsModel()
         side = SideModels(ui)
         tasksPage = TasksPage(model: side.tasks)
-        main = MainWindow(ui: ui, stats: stats, side: side, places: places, approvals: approvals, files: files, tasks: tasksPage, sessions: sessions, search: search)
+        main = MainWindow(ui: ui, stats: stats, side: side, places: places, approvals: approvals, files: files, tasks: tasksPage, sessions: sessions, search: search, remote: remote)
         ui.workspace = name
         wireSessions()
         PaneView.peers = { [weak self] p in self?.peers(of: p) ?? [] }
         ui.stopTypingIntoAll = { [weak self] in self?.typingInto = []; self?.updateTypingInto() }
+        remote.edit = { [weak self] in self?.openRemote($0) }
         search.focus = { [weak self] p in self?.main.window.makeFirstResponder(p) }
         // A file tab takes the keyboard from the terminal it covers; closing it gives it back.
         // The TASKS tab takes it too, for Get It Done's keys.
@@ -426,10 +428,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     /// Every host's port is checked at once (1 s each); hosts that answer get a green dot and
     /// move to the top when the checks are done, like `nc -z -w 1` in a shell picker.
     @objc func connectSSHAction(_ sender: Any?) {
-        let placeholder = "SSH host, or user@host:port"
+        pickHost("SSH host, or user@host:port") { [weak self] in self?.connectSSH($0, remember: $1) }
+    }
+
+    /// The same picker, to browse a host's files in the panel under the terminal.
+    @objc func browseHostAction(_ sender: Any?) {
+        pickHost("Browse files on: SSH host, or user@host:port") { [weak self] host, typed in
+            if typed { SSHHosts.remember(host) }
+            self?.browse(host)
+        }
+    }
+
+    private func browse(_ host: String) {
+        ui.terminalOnly = false // the panel is hidden in it
+        remote.open(host)
+    }
+
+    /// `use` gets the host, and whether it was typed by hand (now or earlier).
+    private func pickHost(_ placeholder: String, _ use: @escaping (String, Bool) -> Void) {
         ui.palettePlaceholder = placeholder
-        ui.paletteTyped = { [weak self] q in
-            SSHHosts.arguments(q) == nil ? nil : PaletteItem(label: q, hint: "connect") { self?.connectSSH(q, remember: true) }
+        ui.paletteTyped = { q in
+            SSHHosts.arguments(q) == nil ? nil : PaletteItem(label: q, hint: "connect") { use(q, true) }
         }
         ui.paletteOpenings += 1
         var hosts = SSHHosts.everything()
@@ -439,7 +458,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             guard let self, self.ui.paletteItems != nil, self.ui.palettePlaceholder == placeholder else { return }
             var items = hosts.enumerated().map { i, h in
                 PaletteItem(label: h.target, hint: h.tag.isEmpty ? h.endpoint : "\(h.endpoint)  [\(h.tag)]",
-                            up: answers[h.target], dim: answers[h.target] == nil) { [weak self] in self?.connectSSH(h.target, remember: h.tag == "recent") }
+                            up: answers[h.target], dim: answers[h.target] == nil) { use(h.target, h.tag == "recent") }
             }
             if checking == 0 { items = items.filter { $0.up == true } + items.filter { $0.up != true } }
             if hosts.isEmpty {
@@ -472,12 +491,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         let prompt = host.map { "A file on \($0), like /etc/hosts or ~/notes.txt." } ?? "host:/path/to/file, like web:/etc/nginx/nginx.conf."
         guard let spec = Dialogs.ask("Edit a file over SSH", prompt + " It's copied here, and copied back each time you save (⌘S). The host must let you in with a key, not a password.",
                                      placeholder: host == nil ? "host:/path" : "/path", button: "Open"), !spec.isEmpty else { return }
-        guard var copy = host.map({ RemoteFiles.Copy(host: $0, path: spec) }) ?? RemoteFiles.parse(spec) else {
+        guard let copy = host.map({ RemoteFiles.Copy(host: $0, path: spec) }) ?? RemoteFiles.parse(spec) else {
             ui.notice = "\"\(spec)\" isn't host:/path"
             return
         }
+        openRemote(copy)
+    }
+
+    /// Copy a file here from its host and open it in a tab.
+    private func openRemote(_ copy: RemoteFiles.Copy) {
+        var copy = copy
         // scp reads ~ itself only unquoted; ~/x is relative to the remote home anyway.
         if copy.path.hasPrefix("~/") { copy = RemoteFiles.Copy(host: copy.host, path: String(copy.path.dropFirst(2))) }
+        if let open = files.docs.first(where: { $0.remote?.spec == copy.spec }) { files.open(open.path); return }
         ui.notice = "Copying \(copy.spec)…"
         RemoteFiles.fetch(copy) { [weak self] result in
             guard let self else { return }
@@ -754,6 +780,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         ])
         list += group("Tools", [
             PaletteItem(label: "SSH: pick a host (checks which answer)…", hint: "⇧⌘K") { [weak self] in self?.connectSSHAction(nil) },
+            PaletteItem(label: "Browse files on an SSH host…", hint: "⌥⌘K") { [weak self] in self?.browseHostAction(nil) },
             PaletteItem(label: "Edit a file over SSH…") { [weak self] in self?.editRemote(host: nil) },
             PaletteItem(label: "Broadcast a command to panes…", hint: "⌥⌘B") { [weak self] in self?.broadcastAction(nil) },
             PaletteItem(label: typingInto.isEmpty ? "Type in all panes of this tab" : "Stop typing in all panes", hint: "⌥⌘I") { [weak self] in self?.toggleTypingIntoAll(nil) },
@@ -766,6 +793,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         ])
         list += group("SSH hosts", SSHHosts.everything().flatMap { h in [
             PaletteItem(label: "SSH: \(h.target)", hint: h.tag.isEmpty ? h.endpoint : "\(h.endpoint)  [\(h.tag)]") { [weak self] in self?.connectSSH(h.target) },
+            PaletteItem(label: "Browse files on \(h.target)") { [weak self] in self?.browse(h.target) },
             PaletteItem(label: "Edit a file on \(h.target)…") { [weak self] in self?.editRemote(host: h.target) },
         ] })
         list += group("Command forms", CommandForm.all().map { f in
@@ -869,6 +897,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             item("Show or Hide Floating Panes", #selector(toggleFloatingPanes(_:)), "f", [.command, .shift]),
             .separator(),
             item("Connect to SSH Host…", #selector(connectSSHAction(_:)), "k", [.command, .shift]),
+            item("Browse Files on SSH Host…", #selector(browseHostAction(_:)), "k", [.command, .option]),
             item("Broadcast to Panes…", #selector(broadcastAction(_:)), "b", [.command, .option]),
             item("Type in All Panes of This Tab", #selector(toggleTypingIntoAll(_:)), "i", [.command, .option]),
             .separator(),

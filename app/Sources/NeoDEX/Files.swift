@@ -193,6 +193,44 @@ enum FolderMenu {
     }
 }
 
+/// A small text or icon button in a panel's title row.
+struct ToolButton: View {
+    @EnvironmentObject var ui: UIModel
+    let label: String
+    let icon: String?
+    let on: Bool
+    let help: String
+    let action: () -> Void
+
+    init(_ label: String, icon: String? = nil, on: Bool = false, help: String = "", action: @escaping () -> Void) {
+        self.label = label; self.icon = icon; self.on = on; self.help = help.isEmpty ? label : help; self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if let icon { Image(systemName: icon).font(.system(size: 10)) }
+                if !label.isEmpty { Text(label).lineLimit(1).truncationMode(.head) }
+            }
+            .font(Type.ui(Type.label))
+            .foregroundColor(on ? ui.palette.accent : ui.palette.muted)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// Under the terminal: this Mac's files, or an SSH host's while one is being browsed.
+struct BottomPanel: View {
+    @EnvironmentObject var remote: RemoteBrowser
+    var body: some View {
+        if let host = remote.host { RemotePanel(model: remote, host: host) } else { FilesPanel() }
+    }
+}
+
 struct FilesPanel: View {
     @EnvironmentObject var ui: UIModel
     @EnvironmentObject var openFiles: OpenFiles
@@ -246,33 +284,17 @@ struct FilesPanel: View {
         let p = ui.palette
         let pinned = places.isPinned(ui.cwdPath)
         return HStack(spacing: 12) {
-            toolButton(showHidden ? "Hide dotfiles" : "Show dotfiles", on: false) { showHidden.toggle() }
-            toolButton("", icon: "square.grid.2x2", on: view == "grid", help: "Grid view") { view = "grid" }
-            toolButton("", icon: "list.bullet", on: view == "list", help: "List view") { view = "list" }
-            toolButton(pinned ? "Pinned" : "Pin", icon: "pin", on: pinned, help: pinned ? "Unpin this folder" : "Pin this folder to Places") {
+            ToolButton(showHidden ? "Hide dotfiles" : "Show dotfiles") { showHidden.toggle() }
+            ToolButton("", icon: "square.grid.2x2", on: view == "grid", help: "Grid view") { view = "grid" }
+            ToolButton("", icon: "list.bullet", on: view == "list", help: "List view") { view = "list" }
+            ToolButton(pinned ? "Pinned" : "Pin", icon: "pin", on: pinned, help: pinned ? "Unpin this folder" : "Pin this folder to Places") {
                 places.togglePin(ui.cwdPath)
             }
-            toolButton("Open in…", icon: "arrow.up.forward.square", on: false, help: "Open this folder in an app, a new tab…") {
+            ToolButton("Open in…", icon: "arrow.up.forward.square", help: "Open this folder in an app, a new tab…") {
                 FolderMenu.show(ui.cwdPath, ui: ui, places: places, report: report)
             }
             Text(prettyPath(ui.cwdPath)).font(Type.ui(Type.meta)).foregroundColor(p.text).lineLimit(1).truncationMode(.head)
         }
-    }
-
-    private func toolButton(_ label: String, icon: String? = nil, on: Bool, help: String = "", action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                if let icon { Image(systemName: icon).font(.system(size: 10)) }
-                if !label.isEmpty { Text(label) }
-            }
-            .font(Type.ui(Type.label))
-            .foregroundColor(on ? ui.palette.accent : ui.palette.muted)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(help.isEmpty ? label : help)
-        .accessibilityLabel(help.isEmpty ? label : help)
-        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     private func note(_ s: String) -> some View {

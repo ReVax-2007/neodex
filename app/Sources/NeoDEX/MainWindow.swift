@@ -63,7 +63,7 @@ struct RootView: View {
                     .background(p.bg)
                     .overlay(Rectangle().stroke(p.line, lineWidth: 1))
                     if !ui.terminalOnly {
-                        FilesPanel().frame(height: 260)
+                        BottomPanel().frame(height: 260)
                     }
                 }
                 if !ui.terminalOnly {
@@ -294,7 +294,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
     let window: NSWindow
     let terminal = TerminalContainer()
 
-    init(ui: UIModel, stats: StatsModel, side: SideModels, places: Places, approvals: ApprovalsModel, files: OpenFiles, tasks: TasksPage, sessions: SessionsModel, search: SearchModel) {
+    init(ui: UIModel, stats: StatsModel, side: SideModels, places: Places, approvals: ApprovalsModel, files: OpenFiles, tasks: TasksPage, sessions: SessionsModel, search: SearchModel, remote: RemoteBrowser) {
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -305,7 +305,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.minSize = NSSize(width: 720, height: 420)
-        window.contentView = NSHostingView(rootView: RootView(terminal: terminal, side: side, approvals: approvals).environmentObject(ui).environmentObject(stats).environmentObject(places).environmentObject(files).environmentObject(tasks).environmentObject(sessions).environmentObject(search))
+        window.contentView = NSHostingView(rootView: RootView(terminal: terminal, side: side, approvals: approvals).environmentObject(ui).environmentObject(stats).environmentObject(places).environmentObject(files).environmentObject(tasks).environmentObject(sessions).environmentObject(search).environmentObject(remote))
         window.delegate = self
         applyTheme(ui.theme, opacity: ui.config.backgroundOpacity ?? 1)
         window.center()

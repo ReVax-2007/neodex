@@ -198,19 +198,50 @@ enum RemoteFiles {
         }
     }
 
-    private static func scp(_ args: [String]) -> String? {
+    /// Run scp or sftp without a terminal; its output, or why it failed. `started` gets the
+    /// process, to cancel it with.
+    static func tool(_ name: String, _ args: [String], input: String = "", started: (Process) -> Void = { _ in }) -> Outcome {
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/scp")
-        p.arguments = ["-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"] + args
-        let err = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/" + name)
+        p.arguments = ["-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15"] + args
+        // UTF-8, or sftp writes accents in names as codes; English, for the messages looked for here.
+        p.environment = ProcessInfo.processInfo.environment.merging(["LC_ALL": "en_US.UTF-8"]) { $1 }
+        let stdin = Pipe(), out = Pipe(), err = Pipe()
+        p.standardInput = stdin
+        p.standardOutput = out
         p.standardError = err
-        p.standardOutput = FileHandle.nullDevice
-        do { try p.run() } catch { return error.localizedDescription }
-        let data = err.fileHandleForReading.readDataToEndOfFile()
+        // Before it runs: afterwards, one that has quit already would end this app (SIGPIPE).
+        // The scripts are far smaller than what a pipe holds.
+        stdin.fileHandleForWriting.write(Data(input.utf8))
+        try? stdin.fileHandleForWriting.close()
+        do { try p.run() } catch { return .failed(error.localizedDescription) }
+        started(p)
+        var errors = Data()
+        let read = DispatchGroup()
+        DispatchQueue.global(qos: .userInitiated).async(group: read) { errors = err.fileHandleForReading.readDataToEndOfFile() }
+        let output = out.fileHandleForReading.readDataToEndOfFile()
+        read.wait()
         p.waitUntilExit()
-        guard p.terminationStatus != 0 else { return nil }
-        let msg = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        return msg.isEmpty ? "scp exited with \(p.terminationStatus)" : msg
+        guard p.terminationStatus != 0 else { return .ok(String(decoding: output, as: UTF8.self)) }
+        let msg = String(decoding: errors, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return .failed(msg.isEmpty ? "\(name) exited with \(p.terminationStatus)" : msg)
+    }
+
+    private static func scp(_ args: [String], started: (Process) -> Void = { _ in }) -> String? {
+        if case .failed(let e) = tool("scp", args, started: started) { return e }
+        return nil
+    }
+
+    /// Copy a file or folder from the host to `local`, which isn't there yet.
+    static func get(_ c: Copy, to local: String, started: (Process) -> Void) -> String? {
+        guard let n = c.scpName(reading: true) else { return "\(c.host) doesn't look like an SSH host" }
+        return scp(["-r"] + n.options + [n.name, local], started: started)
+    }
+
+    /// Copy a file or folder into a folder on the host.
+    static func put(_ local: String, into dir: Copy, started: (Process) -> Void) -> String? {
+        guard let n = dir.scpName(reading: false) else { return "\(dir.host) doesn't look like an SSH host" }
+        return scp(["-r"] + n.options + [local, n.name], started: started)
     }
 
     /// Download `host:path` into a private temporary folder; the local path, or why not.
