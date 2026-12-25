@@ -165,7 +165,10 @@ final class TabController {
     }
 
     /// Tiled panes in order (behind a zoomed one too), then visible floating ones.
-    var panes: [PaneView] { tiled + view.floating.map(\.pane).filter { !$0.isHidden } }
+    var panes: [PaneView] {
+        let floating = zoomed.map { tiled.contains($0) ? [] : [$0] } ?? view.floating.map(\.pane).filter { !$0.isHidden }
+        return tiled + floating
+    }
     /// The one to focus when the tab is shown.
     var front: PaneView? { zoomed ?? tiled.first }
 }
