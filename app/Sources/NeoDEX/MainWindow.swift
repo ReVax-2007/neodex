@@ -30,6 +30,7 @@ struct RootView: View {
     @EnvironmentObject var sessions: SessionsModel
     @EnvironmentObject var files: OpenFiles
     @EnvironmentObject var tasks: TasksPage
+    @EnvironmentObject var search: SearchModel
     let terminal: TerminalContainer
     let side: SideModels
     let approvals: ApprovalsModel
@@ -47,6 +48,7 @@ struct RootView: View {
                         TabStrip()
                         ZStack {
                             TerminalHost(container: terminal)
+                                .overlay(alignment: .topTrailing) { if search.pane != nil { SearchBar(model: search) } }
                             if let doc = files.current { FileViewerView(doc: doc).id(doc.path) }
                             if files.tasksShown {
                                 TasksView(page: tasks, model: tasks.model) {
@@ -242,7 +244,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
     let window: NSWindow
     let terminal = TerminalContainer()
 
-    init(ui: UIModel, stats: StatsModel, side: SideModels, places: Places, approvals: ApprovalsModel, files: OpenFiles, tasks: TasksPage, sessions: SessionsModel) {
+    init(ui: UIModel, stats: StatsModel, side: SideModels, places: Places, approvals: ApprovalsModel, files: OpenFiles, tasks: TasksPage, sessions: SessionsModel, search: SearchModel) {
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -253,7 +255,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.minSize = NSSize(width: 720, height: 420)
-        window.contentView = NSHostingView(rootView: RootView(terminal: terminal, side: side, approvals: approvals).environmentObject(ui).environmentObject(stats).environmentObject(places).environmentObject(files).environmentObject(tasks).environmentObject(sessions))
+        window.contentView = NSHostingView(rootView: RootView(terminal: terminal, side: side, approvals: approvals).environmentObject(ui).environmentObject(stats).environmentObject(places).environmentObject(files).environmentObject(tasks).environmentObject(sessions).environmentObject(search))
         window.delegate = self
         applyTheme(ui.theme, opacity: ui.config.backgroundOpacity ?? 1)
         window.center()

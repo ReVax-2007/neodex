@@ -113,6 +113,21 @@ final class Engine {
             DispatchQueue.main.async { delegate.togglePalette() }
         case GHOSTTY_ACTION_TOGGLE_FULLSCREEN:
             DispatchQueue.main.async { delegate.toggleFullScreen() }
+        case GHOSTTY_ACTION_START_SEARCH:
+            guard let pane else { return false }
+            let text = action.action.start_search.needle.map { String(cString: $0) } ?? ""
+            DispatchQueue.main.async { delegate.search.open(pane, text: text) }
+        case GHOSTTY_ACTION_END_SEARCH:
+            guard let pane else { return false }
+            DispatchQueue.main.async { if delegate.search.pane === pane { delegate.search.close() } }
+        case GHOSTTY_ACTION_SEARCH_TOTAL:
+            guard let pane else { return false }
+            let n = action.action.search_total.total
+            DispatchQueue.main.async { if delegate.search.pane === pane { delegate.search.total = n < 0 ? nil : Int(n) } }
+        case GHOSTTY_ACTION_SEARCH_SELECTED:
+            guard let pane else { return false }
+            let n = action.action.search_selected.selected
+            DispatchQueue.main.async { if delegate.search.pane === pane { delegate.search.selected = n < 0 ? nil : Int(n) } }
         case GHOSTTY_ACTION_RING_BELL:
             DispatchQueue.main.async { NSSound.beep() }
         case GHOSTTY_ACTION_QUIT:

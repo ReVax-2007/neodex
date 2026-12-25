@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     let ui = UIModel()
     let places = Places()
     let approvals = ApprovalsModel()
+    let search = SearchModel()
     private lazy var files = OpenFiles(ui: ui)
     private var tasksPage: TasksPage!
     private var watchers: Set<AnyCancellable> = []
@@ -44,9 +45,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         stats = StatsModel()
         side = SideModels(ui)
         tasksPage = TasksPage(model: side.tasks)
-        main = MainWindow(ui: ui, stats: stats, side: side, places: places, approvals: approvals, files: files, tasks: tasksPage, sessions: sessions)
+        main = MainWindow(ui: ui, stats: stats, side: side, places: places, approvals: approvals, files: files, tasks: tasksPage, sessions: sessions, search: search)
         ui.workspace = name
         wireSessions()
+        search.focus = { [weak self] p in self?.main.window.makeFirstResponder(p) }
         // A file tab takes the keyboard from the terminal it covers; closing it gives it back.
         // The TASKS tab takes it too, for Get It Done's keys.
         files.$active.combineLatest(files.$tasksShown).map { $0 != nil || $1 }.removeDuplicates().dropFirst().sink { [weak self] covered in
@@ -146,6 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         guard n != name else { return nil }
         let next: Workspace
         do { next = try openWorkspace(n) } catch { return "\(error)" }
+        search.close(focusing: false)
         for v in panes.values { v.free() }
         panes = [:]
         tabs = []
@@ -223,6 +226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             tabs[i].show(tab, accent: accent, pane: pane)
         }
         let live = Set(ws.tabs.flatMap(\.paneIds))
+        if let s = search.pane, !ws.tabs[min(max(ws.active, 0), ws.tabs.count - 1)].paneIds.contains(s.id) { search.close(focusing: false) }
         for (id, v) in panes where !live.contains(id) {
             v.free()
             panes[id] = nil
@@ -529,6 +533,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         files.confirmQuit() ? .terminateNow : .terminateCancel
     }
+    /// The search bar's next or previous match, or the open file's.
+    @objc func findNextAction(_ sender: NSMenuItem) {
+        if search.pane != nil {
+            search.step(next: sender.tag == Int(NSFindPanelAction.next.rawValue))
+        } else {
+            NSApp.sendAction(#selector(NSTextView.performFindPanelAction(_:)), to: nil, from: sender)
+        }
+    }
     @objc func toggleTerminalOnly(_ sender: Any?) { ui.terminalOnly.toggle() }
     @objc func selectTabByNumber(_ sender: NSMenuItem) { selectTab(sender.tag) }
 
@@ -633,6 +645,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             PaletteItem(label: "Close pane", hint: "⌘W") { [weak self] in if let pane { self?.confirmAndKill([pane.id], what: "this pane") } },
             PaletteItem(label: "Next pane", hint: "⌘]") { [weak self] in if let pane { self?.focusNeighbour(of: pane, next: true) } },
             PaletteItem(label: "Previous pane", hint: "⌘[") { [weak self] in if let pane { self?.focusNeighbour(of: pane, next: false) } },
+            PaletteItem(label: "Find in this pane", hint: "⌘F") { pane?.perform("start_search") },
             PaletteItem(label: "New floating pane", hint: "⌥⌘F") { [weak self] in self?.newFloatingPane(nil) },
             PaletteItem(label: "Show or hide floating panes", hint: "⇧⌘F") { [weak self] in self?.toggleFloatingPanes(nil) },
             PaletteItem(label: ui.terminalOnly ? "Show panels" : "Terminal only (hide panels)", hint: "⌘B") { [weak self] in self?.ui.terminalOnly.toggle() },
@@ -737,6 +750,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             item("Select All", #selector(NSText.selectAll(_:)), "a"),
             .separator(),
             item("Find…", #selector(NSTextView.performFindPanelAction(_:)), "f", tag: Int(NSFindPanelAction.showFindPanel.rawValue)),
+            item("Find Next", #selector(findNextAction(_:)), "g", tag: Int(NSFindPanelAction.next.rawValue)),
+            item("Find Previous", #selector(findNextAction(_:)), "g", [.command, .shift], tag: Int(NSFindPanelAction.previous.rawValue)),
             item("Save File", #selector(saveFile(_:)), "s"),
         ])
         menu("Shell", [

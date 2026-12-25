@@ -147,6 +147,7 @@ enum PaletteKey { case up, down, enter, escape }
 struct PaletteField: NSViewRepresentable {
     @Binding var text: String
     let placeholder: String
+    var label = "Command"
     let textColor: NSColor
     let placeholderColor: NSColor
     let onKey: (PaletteKey) -> Void
@@ -166,7 +167,7 @@ struct PaletteField: NSViewRepresentable {
         f.focusRingType = .none
         f.font = .systemFont(ofSize: Type.value)
         f.delegate = context.coordinator
-        f.setAccessibilityLabel("Command")
+        f.setAccessibilityLabel(label)
         return f
     }
 

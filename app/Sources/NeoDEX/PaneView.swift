@@ -14,6 +14,12 @@ final class PaneView: NSView {
     weak var delegate: PaneDelegate?
     var title = ""
     private var tracking: NSTrackingArea?
+    /// Text being composed (a dead key, an input method), and what the key press being handled
+    /// has committed so far (nil outside one). See TextInput.swift.
+    var marked = ""
+    var committed: [String]?
+    /// When the last ⌘ or ⌃ key was passed on by performKeyEquivalent (its event's timestamp).
+    var lastKeyEquivalent: TimeInterval?
 
     private static var bySurface: [ghostty_surface_t: Unmanaged<PaneView>] = [:]
 
@@ -135,21 +141,23 @@ final class PaneView: NSView {
 
     // MARK: Keyboard
 
-    private func keyEvent(_ e: NSEvent, _ action: ghostty_input_action_e) -> ghostty_input_key_s {
+    /// `flags`: the modifiers that made the text, when they differ from the ones held.
+    private func keyEvent(_ e: NSEvent, _ action: ghostty_input_action_e, flags: NSEvent.ModifierFlags? = nil) -> ghostty_input_key_s {
         var k = ghostty_input_key_s()
         k.action = action
         k.keycode = UInt32(e.keyCode)
         k.mods = Self.mods(e.modifierFlags)
         // Control and command never make text; the rest may have.
-        k.consumed_mods = Self.mods(e.modifierFlags.subtracting([.control, .command]))
-        k.unshifted_codepoint = e.characters(byApplyingModifiers: [])?.unicodeScalars.first?.value ?? 0
+        k.consumed_mods = Self.mods((flags ?? e.modifierFlags).subtracting([.control, .command]))
+        // (Asking a modifier-key event for its characters raises an exception.)
+        k.unshifted_codepoint = e.type == .flagsChanged ? 0 : e.characters(byApplyingModifiers: [])?.unicodeScalars.first?.value ?? 0
         k.composing = false
         k.text = nil
         return k
     }
 
     /// The text a key makes, leaving control characters and function keys to the engine.
-    private static func text(_ e: NSEvent) -> String? {
+    static func text(_ e: NSEvent) -> String? {
         guard let chars = e.characters, !chars.isEmpty else { return nil }
         if chars.unicodeScalars.count == 1, let s = chars.unicodeScalars.first {
             if s.value < 0x20 { return e.characters(byApplyingModifiers: e.modifierFlags.subtracting(.control)) }
@@ -159,24 +167,16 @@ final class PaneView: NSView {
     }
 
     @discardableResult
-    private func send(_ e: NSEvent, _ action: ghostty_input_action_e) -> Bool {
+    func send(_ e: NSEvent, _ action: ghostty_input_action_e, text: String? = nil, flags: NSEvent.ModifierFlags? = nil, composing: Bool = false) -> Bool {
         guard let surface else { return false }
-        var k = keyEvent(e, action)
-        if action != GHOSTTY_ACTION_RELEASE, let text = Self.text(e) {
-            return text.withCString { p in
-                k.text = p
-                return ghostty_surface_key(surface, k)
-            }
+        var k = keyEvent(e, action, flags: flags)
+        k.composing = composing
+        // The engine makes control characters itself.
+        guard let text, let first = text.utf8.first, first >= 0x20 else { return ghostty_surface_key(surface, k) }
+        return text.withCString { p in
+            k.text = p
+            return ghostty_surface_key(surface, k)
         }
-        return ghostty_surface_key(surface, k)
-    }
-
-    override func keyDown(with e: NSEvent) {
-        send(e, e.isARepeat ? GHOSTTY_ACTION_REPEAT : GHOSTTY_ACTION_PRESS)
-    }
-
-    override func keyUp(with e: NSEvent) {
-        send(e, GHOSTTY_ACTION_RELEASE)
     }
 
     /// ⌘ shortcuts reach the focused pane's keybindings (split, new tab, copy, paste,
@@ -190,8 +190,35 @@ final class PaneView: NSView {
             k.text = p
             return ghostty_surface_key_is_binding(surface, k, &flags)
         }
-        guard bound else { return false }
-        send(e, GHOSTTY_ACTION_PRESS)
+        if bound {
+            keyDown(with: e)
+            return true
+        }
+        // Keys AppKit would take for itself, or beep at.
+        let mods = e.modifierFlags.intersection([.shift, .control, .option, .command])
+        var typed = e.charactersIgnoringModifiers ?? ""
+        switch typed {
+        case "\r" where mods.contains(.control): break
+        case "/" where mods == .control: typed = "_" // ⌃/ is ⌃_
+        default:
+            guard e.timestamp != 0, mods.contains(.command) || mods.contains(.control) else {
+                lastKeyEquivalent = nil
+                return false
+            }
+            // First time: let the menus have it. If nothing took it, doCommand sends it
+            // round again and it's typed.
+            guard lastKeyEquivalent == e.timestamp else {
+                lastKeyEquivalent = e.timestamp
+                return false
+            }
+            lastKeyEquivalent = nil
+            typed = e.characters ?? ""
+        }
+        guard let again = NSEvent.keyEvent(
+            with: .keyDown, location: e.locationInWindow, modifierFlags: e.modifierFlags, timestamp: e.timestamp,
+            windowNumber: e.windowNumber, context: nil, characters: typed, charactersIgnoringModifiers: typed,
+            isARepeat: e.isARepeat, keyCode: e.keyCode) else { return false }
+        keyDown(with: again)
         return true
     }
 
@@ -204,6 +231,20 @@ final class PaneView: NSView {
         if f.contains(.capsLock) { m |= GHOSTTY_MODS_CAPS.rawValue }
         return ghostty_input_mods_e(m)
     }
+
+    // MARK: Edit menu
+
+    /// One of Ghostty's keybinding actions, e.g. "copy_to_clipboard".
+    @discardableResult
+    func perform(_ action: String) -> Bool {
+        guard let surface else { return false }
+        return action.withCString { ghostty_surface_binding_action(surface, $0, UInt(action.utf8.count)) }
+    }
+
+    @objc func copy(_ sender: Any?) { perform("copy_to_clipboard") }
+    @objc func paste(_ sender: Any?) { perform("paste_from_clipboard") }
+    override func selectAll(_ sender: Any?) { perform("select_all") }
+    @objc func performFindPanelAction(_ sender: Any?) { perform("start_search") }
 
     // MARK: Mouse
 
