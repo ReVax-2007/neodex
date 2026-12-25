@@ -72,6 +72,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         ui.openPalette = { [weak self] in self?.openPalette() }
         ui.closePalette = { [weak self] in self?.closePalette() }
         ui.closeTab = { [weak self] i in self?.closeTab(at: i) }
+        ui.moveTab = { [weak self] from, to in self?.moveTab(from, to) }
+        ui.renameTab = { [weak self] i in self?.renameTab(i) }
+        ui.colorTab = { [weak self] i, c in self?.change { w in if w.tabs.indices.contains(i) { w.tabs[i].color = c } } }
         ui.themeChanged = { [weak self] t in self?.themeChanged(t) }
         ui.runCommand = { [weak self] line, insert in
             guard let self else { return "No terminal" }
@@ -265,9 +268,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         ui.tabs = ws.tabs.enumerated().map { i, t in
             let focused = (main.window.firstResponder as? PaneView).flatMap { t.paneIds.contains($0.id) ? $0 : nil }
             let first = t.paneIds.first.flatMap { panes[$0] }
-            let title = [focused?.title, first?.title, t.name].compactMap { $0 }.first { !$0.isEmpty } ?? "tab \(i + 1)"
-            return TabInfo(id: i, title: title)
+            let title = [t.givenName, focused?.title, first?.title, t.name].compactMap { $0 }.first { !$0.isEmpty } ?? "tab \(i + 1)"
+            if i == ui.activeTab { belled.subtract(t.paneIds) }
+            return TabInfo(id: i, title: title, name: t.givenName, color: t.color, bell: !belled.isDisjoint(with: t.paneIds))
         }
+    }
+
+    /// Panes in other tabs whose bell rang since those tabs were last shown.
+    private var belled: Set<UInt32> = []
+
+    /// Mark the tab, and bounce the Dock icon once if you're in another app.
+    func rang(_ pane: PaneView) {
+        belled.insert(pane.id)
+        updateTitles()
+        if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
     }
 
     private weak var lastFocused: PaneView?
@@ -308,6 +322,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
             // Timed out: the daemon may yet place it, so leave it to the next refresh.
             if let new, (error as? DaemonError)?.description != Daemon.slow { try? daemon.killPane(new) }
             NSSound.beep()
+            if "\(error)".contains("unknown field") {
+                ui.notice = "Tab colours need the new neodexd: quit neoDEX and run neodexd stop (its shells end; the workspace comes back on the next launch)"
+            }
         }
         refresh()
     }
@@ -340,6 +357,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         guard let ws, ws.tabs.indices.contains(i), i != ui.activeTab else { return }
         change { $0.active = i }
         if tabs.indices.contains(i), let first = tabs[i].panes.first { main.window.makeFirstResponder(first) }
+    }
+
+    func stepTab(_ by: Int) {
+        let n = ui.tabs.count
+        if n > 1 { selectTab((ui.activeTab + by + n) % n) }
+    }
+
+    /// Put a tab at another place in the strip; the tab you're in stays shown.
+    func moveTab(_ from: Int, _ to: Int) {
+        guard let ws, ws.tabs.indices.contains(from), ws.tabs.indices.contains(to), from != to else { return }
+        // Its view moves along, so nothing is laid out again.
+        tabs.insert(tabs.remove(at: from), at: to)
+        change { w in
+            let shown = w.active
+            w.tabs.insert(w.tabs.remove(at: from), at: to)
+            w.active = shown == from ? to : shown > from && shown <= to ? shown - 1 : shown < from && shown >= to ? shown + 1 : shown
+        }
+    }
+
+    private func renameTab(_ i: Int) {
+        guard ui.tabs.indices.contains(i) else { return }
+        guard let name = Dialogs.ask("Rename tab", "Leave it empty to show the program's title again.",
+                                     placeholder: ui.tabs[i].title, initial: ui.tabs[i].name ?? "", button: "Rename") else { return }
+        change { w in if w.tabs.indices.contains(i) { w.tabs[i].name = name } }
     }
 
     func split(_ pane: PaneView, direction: String, before: Bool) {
@@ -699,7 +740,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PaneDelegate {
         list += group("Command forms", CommandForm.all().map { f in
             PaletteItem(label: "Form: \(f.name)", hint: f.template.count > 40 ? String(f.template.prefix(39)) + "…" : f.template) { [weak self] in self?.runForm(f) }
         })
-        list += group("Tabs", ui.tabs.enumerated().map { i, t in
+        let active = ui.activeTab
+        list += group("Tabs", [
+            PaletteItem(label: "Rename tab…") { [weak self] in self?.renameTab(active) },
+            PaletteItem(label: "Move tab left") { [weak self] in self?.moveTab(active, active - 1) },
+            PaletteItem(label: "Move tab right") { [weak self] in self?.moveTab(active, active + 1) },
+        ] + (Tab.colors.map(\.name) + [nil]).map { c in
+            PaletteItem(label: "Tab colour: \(c ?? "none")", hint: ui.tabs.indices.contains(active) && ui.tabs[active].color == c ? "current" : nil) { [weak self] in self?.ui.colorTab(active, c) }
+        } + ui.tabs.enumerated().map { i, t in
             PaletteItem(label: "Go to tab \(i + 1): \(t.title)", hint: i < 9 ? "⌘\(i + 1)" : nil) { [weak self] in self?.selectTab(i) }
         })
         if let c = side.commands {

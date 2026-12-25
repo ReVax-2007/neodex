@@ -7,6 +7,11 @@ import SwiftUI
 struct TabInfo: Identifiable, Equatable {
     let id: Int
     var title: String
+    /// The name you gave it, if any, and its colour.
+    var name: String?
+    var color: String?
+    /// The bell rang in it while another tab was showing.
+    var bell = false
 }
 
 @MainActor
@@ -32,6 +37,9 @@ final class UIModel: ObservableObject {
     var selectTab: (Int) -> Void = { _ in }
     var newTab: () -> Void = {}
     var closeTab: (Int) -> Void = { _ in }
+    var moveTab: (_ from: Int, _ to: Int) -> Void = { _, _ in }
+    var renameTab: (Int) -> Void = { _ in }
+    var colorTab: (Int, String?) -> Void = { _, _ in }
     /// The engine needs the new colours.
     var themeChanged: (Theme) -> Void = { _ in }
     /// Run a command line in the focused pane (`insert`: only type it). nil, or why not.

@@ -105,6 +105,19 @@ final class Engine {
                 && action.action.goto_split != GHOSTTY_GOTO_SPLIT_LEFT
                 && action.action.goto_split != GHOSTTY_GOTO_SPLIT_UP
             DispatchQueue.main.async { delegate.focusNeighbour(of: pane, next: next) }
+        case GHOSTTY_ACTION_GOTO_TAB:
+            let to = action.action.goto_tab
+            DispatchQueue.main.async {
+                switch to {
+                case GHOSTTY_GOTO_TAB_PREVIOUS: delegate.stepTab(-1)
+                case GHOSTTY_GOTO_TAB_NEXT: delegate.stepTab(1)
+                case GHOSTTY_GOTO_TAB_LAST: delegate.selectTab(delegate.ui.tabs.count - 1)
+                default: delegate.selectTab(Int(to.rawValue) - 1)
+                }
+            }
+        case GHOSTTY_ACTION_MOVE_TAB:
+            let by = Int(action.action.move_tab.amount)
+            DispatchQueue.main.async { delegate.moveTab(delegate.ui.activeTab, delegate.ui.activeTab + by) }
         case GHOSTTY_ACTION_SET_TITLE:
             guard let pane, let p = action.action.set_title.title else { return false }
             let title = String(cString: p)
@@ -135,7 +148,10 @@ final class Engine {
             let n = action.action.search_selected.selected
             DispatchQueue.main.async { if delegate.search.pane === pane { delegate.search.selected = n < 0 ? nil : Int(n) } }
         case GHOSTTY_ACTION_RING_BELL:
-            DispatchQueue.main.async { NSSound.beep() }
+            DispatchQueue.main.async {
+                NSSound.beep()
+                if let pane { delegate.rang(pane) }
+            }
         case GHOSTTY_ACTION_QUIT:
             DispatchQueue.main.async { NSApp.terminate(nil) }
         default:

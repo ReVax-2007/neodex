@@ -505,7 +505,7 @@ fn run(shared: &Shared, req: Request) -> Result<Value, String> {
                     ws
                 }
                 None => Workspace {
-                    tabs: vec![layout::Tab { name: "tab 1".into(), root: layout::Node { cwd, ..Default::default() }, floating: vec![] }],
+                    tabs: vec![layout::Tab { name: "tab 1".into(), color: None, root: layout::Node { cwd, ..Default::default() }, floating: vec![] }],
                     active: 0,
                 },
             };

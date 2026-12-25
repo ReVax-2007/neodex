@@ -64,11 +64,17 @@ fn default_w() -> f64 {
     60.0
 }
 
+pub const TAB_COLORS: [&str; 7] = ["red", "orange", "yellow", "green", "blue", "purple", "gray"];
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Tab {
     #[serde(default)]
     pub name: String,
+    /// One of [`TAB_COLORS`]. Left out when unset: daemons before 0.3 refuse keys they
+    /// don't know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     pub root: Node,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub floating: Vec<Floating>,
@@ -90,6 +96,7 @@ pub struct Workspace {
 struct FileTab {
     #[serde(default)]
     name: String,
+    color: Option<String>,
     direction: Option<Direction>,
     #[serde(default)]
     panes: Vec<Node>,
@@ -120,6 +127,7 @@ pub fn parse_layout(text: &str, home: &Path, base: &Path) -> Result<Workspace, S
         .enumerate()
         .map(|(i, t)| Tab {
             name: if t.name.is_empty() { format!("tab {}", i + 1) } else { t.name },
+            color: t.color,
             root: Node { direction: t.direction, size: None, panes: t.panes, pane: None, cwd: t.cwd, run: t.run },
             floating: t.floating,
         })
@@ -166,6 +174,11 @@ pub fn validate(ws: &Workspace) -> Result<(), String> {
     }
     for (i, t) in ws.tabs.iter().enumerate() {
         let name = if t.name.is_empty() { format!("tab {}", i + 1) } else { t.name.clone() };
+        if let Some(c) = &t.color {
+            if !TAB_COLORS.contains(&c.as_str()) {
+                return Err(format!("{name}: color \"{c}\" isn't one of {}", TAB_COLORS.join(", ")));
+            }
+        }
         check_node(&t.root, &name)?;
         for f in &t.floating {
             let ok = |v: f64| (0.0..=100.0).contains(&v);
@@ -329,6 +342,9 @@ direction = "right"
         assert!(parse(over).unwrap_err().contains("more than 100"));
         let float = "[[tabs]]\n[[tabs.floating]]\nx = 80\nwidth = 30";
         assert!(parse(float).unwrap_err().contains("fit in the tab"));
+        assert!(parse("[[tabs]]\ncolor = \"mauve\"").unwrap_err().contains("isn't one of red"));
+        assert_eq!(parse("[[tabs]]\ncolor = \"red\"").unwrap().tabs[0].color.as_deref(), Some("red"));
+        assert!(!serde_json::to_string(&parse("[[tabs]]").unwrap()).unwrap().contains("color"), "older daemons refuse it");
         assert!(parse("[[tabs]]\ndirection = \"down\"").unwrap_err().contains("no panes"));
     }
 

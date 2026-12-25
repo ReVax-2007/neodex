@@ -210,11 +210,16 @@ struct TabButton: View {
     let active: Bool
     let closable: Bool
     @State private var hover = false
+    @State private var dropping = false
+    private static let dragPrefix = "neodex-tab:"
 
     var body: some View {
         let p = ui.palette
+        let color: Color? = Tab.colors.first(where: { $0.name == tab.color }).map { RGB($0.hex).color() }
         HStack(spacing: 8) {
+            if let color { RoundedRectangle(cornerRadius: 1.5).fill(color).frame(width: 8, height: 8).accessibilityLabel(tab.color ?? "") }
             Text(tab.title).lineLimit(1).truncationMode(.tail)
+            if tab.bell { Image(systemName: "bell.fill").font(.system(size: 9)).foregroundColor(p.warn).accessibilityLabel("bell rang") }
             if closable {
                 Button { ui.closeTab(index) } label: {
                     Image(systemName: "xmark").font(.system(size: 8, weight: .semibold))
@@ -230,10 +235,36 @@ struct TabButton: View {
         .padding(.horizontal, 12)
         .frame(maxWidth: 220, maxHeight: .infinity)
         .background(active ? p.accentFaint : .clear)
-        .overlay(alignment: .bottom) { if active { Rectangle().fill(p.accent).frame(height: 2) } }
+        .overlay(alignment: .bottom) { if active { Rectangle().fill(color ?? p.accent).frame(height: 2) } }
         .overlay(alignment: .trailing) { Rectangle().fill(p.line).frame(width: 1) }
+        .overlay(alignment: .leading) { if dropping { Rectangle().fill(p.accent).frame(width: 2) } }
         .contentShape(Rectangle())
         .onTapGesture { ui.selectTab(index) }
+        .onDrag { NSItemProvider(object: "\(TabButton.dragPrefix)\(index)" as NSString) }
+        .onDrop(of: [.plainText], isTargeted: $dropping) { items in
+            _ = items.first?.loadObject(ofClass: NSString.self) { s, _ in
+                guard let s = s as? String, s.hasPrefix(TabButton.dragPrefix), let from = Int(s.dropFirst(TabButton.dragPrefix.count)) else { return }
+                DispatchQueue.main.async { ui.moveTab(from, index) }
+            }
+            return true
+        }
+        .contextMenu {
+            Button("Rename…") { ui.renameTab(index) }
+            Menu("Colour") {
+                ForEach(Tab.colors, id: \.name) { c in
+                    Button { ui.colorTab(index, c.name) } label: { Text((tab.color == c.name ? "✓ " : "") + c.name.capitalized) }
+                }
+                Divider()
+                Button("None") { ui.colorTab(index, nil) }
+            }
+            Divider()
+            Button("Move Left") { ui.moveTab(index, index - 1) }.disabled(index == 0)
+            Button("Move Right") { ui.moveTab(index, index + 1) }.disabled(index == ui.tabs.count - 1)
+            if closable {
+                Divider()
+                Button("Close Tab") { ui.closeTab(index) }
+            }
+        }
         .onHover { hover = $0 }
         .help(index < 9 ? "\(tab.title) · ⌘\(index + 1)" : tab.title)
     }

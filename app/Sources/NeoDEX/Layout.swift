@@ -66,7 +66,10 @@ struct Floating: Codable, Equatable {
 }
 
 struct Tab: Codable, Equatable {
+    /// Given by you or a layout file; "tab N" is the daemon's placeholder.
     var name: String = ""
+    /// One of Tab.colors.
+    var color: String?
     var root: Node
     var floating: [Floating] = []
 
@@ -78,8 +81,18 @@ struct Tab: Codable, Equatable {
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        color = try c.decodeIfPresent(String.self, forKey: .color)
         root = try c.decode(Node.self, forKey: .root)
         floating = try c.decodeIfPresent([Floating].self, forKey: .floating) ?? []
+    }
+
+    static let colors: [(name: String, hex: String)] = [
+        ("red", "#e5534b"), ("orange", "#e0823d"), ("yellow", "#d4a72c"), ("green", "#57ab5a"),
+        ("blue", "#539bf5"), ("purple", "#b083f0"), ("gray", "#8b949e"),
+    ]
+
+    var givenName: String? {
+        name.isEmpty || name.range(of: #"^tab \d+$"#, options: .regularExpression) != nil ? nil : name
     }
 
     var paneIds: [UInt32] { root.paneIds + floating.compactMap(\.pane) }
